@@ -392,7 +392,8 @@ var b=main.add(new El('div',{'data-id':'3EB0AAAAAAAAAAAAAAAA02'}));
 var line=new El('div',{'data-pre-plain-text':'[19:42, 05/11/2026] Ben: '});
 var quote=new El('div',{'role':'button'});span(quote,'Shall we meet on Thursday?');
 if(INSIDE){b.add(line);line.add(quote);}else{b.add(quote);b.add(line);}
-var own=span(line,'Thursday works');if(MENTION){own.innerText='Thursday works @Ana';span(own,'@Ana');}
+if(OWN){var own=span(line,'Thursday works');if(MENTION){own.innerText='Thursday works @Ana';span(own,'@Ana');}}
+else line.add(new El('div',{'aria-label':'Photo'}));
 var document={querySelector:function(q){return q==='#main'?main:null;}};
 process.stdout.write(JSON.stringify(eval(PROGRAM))+'\n');
 """
@@ -406,7 +407,7 @@ def test_a_reply_is_its_own_words_by_its_own_sender_and_never_the_message_it_quo
     node = shutil.which("node")
     if not node:
         pytest.skip("node is not installed")
-    prog = (_QUOTE_PAGE.replace("INSIDE", "true" if inside else "false")
+    prog = (_QUOTE_PAGE.replace("INSIDE", "true" if inside else "false").replace("OWN", "true")
             .replace("MENTION", "true" if mention else "false").replace("PROGRAM", json.dumps(wa.MESSAGES)))
     out = subprocess.run([node, "-e", prog], capture_output=True, text=True, timeout=20)
     rows = wa.parse_messages(json.loads(out.stdout), chat="120363000000000001@g.us")
@@ -414,3 +415,21 @@ def test_a_reply_is_its_own_words_by_its_own_sender_and_never_the_message_it_quo
         ("Ana", "Shall we meet on Thursday?"),
         ("Ben", "Thursday works @Ana" if mention else "Thursday works")], \
         "one row per real message, each with its own sender and its own words, not the quoted ones"
+
+
+@pytest.mark.parametrize("inside", [False, True])
+def test_a_reply_with_no_words_of_its_own_never_takes_the_words_it_quotes(inside):
+    """A photo sent as a reply, with no caption, draws the quoted message and no words of its own. The quote
+    is the role=button the reply draws, so its span is never the reply's text, and the reply reads as a
+    message with no text rather than as its sender saying the quoted words."""
+    import shutil
+    import subprocess
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    prog = (_QUOTE_PAGE.replace("INSIDE", "true" if inside else "false").replace("OWN", "false")
+            .replace("MENTION", "false").replace("PROGRAM", json.dumps(wa.MESSAGES)))
+    out = subprocess.run([node, "-e", prog], capture_output=True, text=True, timeout=20)
+    raw = json.loads(json.loads(out.stdout))
+    assert [(r["text"], r["kind"]) for r in raw] == [("Shall we meet on Thursday?", "text"), ("", "Photo")], \
+        "the reply keeps no text and says what it is, and the quoted words stay with the message they quote"
