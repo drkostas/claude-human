@@ -109,6 +109,7 @@ def test_pdf_is_made_from_the_saved_mhtml_which_is_then_removed(monkeypatch, tmp
         seen["mhtml"], seen["text"] = mhtml, open(mhtml).read()
         open(pdf, "wb").write(b"%PDF-1.4 fake")
     monkeypatch.setattr(brave, "_render_pdf", render)
+    monkeypatch.setattr(brave, "_need_playwright", lambda: None)     # the renderer is stood in for
     out = brave.save_page("https://example.org/p", str(tmp_path / "p.pdf"))
     assert seen["text"] == "abcdef" and not (tmp_path / "p.pdf.mhtml").exists()
     assert out["kind"] == "pdf" and out["bytes"] == len(b"%PDF-1.4 fake")
