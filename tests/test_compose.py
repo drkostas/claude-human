@@ -1,0 +1,124 @@
+"""compose: one message typed once, read back exactly, sent once."""
+import json
+import shutil
+import subprocess
+
+import pytest
+
+from claude_human import compose
+
+SPEC = {"box": "#box", "send": "#send", "addressee": "document.title", "sent": "window.done"}
+
+
+class Page:
+    """Stands in for run_in_tab: answers each script the way a page would, and records the scripts."""
+
+    def __init__(self, typed=None, addressee="Ada Example", box_after=None, sent="true"):
+        self.typed, self.addressee, self.sent = typed, addressee, sent
+        self.box_after = box_after
+        self.scripts = []
+
+    def __call__(self, part, code, **kw):
+        self.scripts.append(code)
+        if "insertText" in code:
+            want = json.loads(code.split("want=", 1)[1].split(";", 1)[0])
+            typed = want if self.typed is None else self.typed
+            return {"result": json.dumps({"typed": typed, "addressee": self.addressee})}
+        if "s.click()" in code:
+            return {"result": json.dumps({"clicked": True})}
+        if "cleared" in code:
+            return {"result": "cleared"}
+        return {"result": self.sent}
+
+
+def test_stage_returns_what_the_page_shows():
+    page = Page()
+    got = compose.stage("chat.example.org", SPEC, "Hello there", run=page)
+    assert got.addressee == "Ada Example" and got.text == "Hello there"
+    assert len(page.scripts) == 1
+
+
+def test_a_box_that_reads_back_a_blank_line_is_refused_not_sent():
+    page = Page(typed="\n")
+    with pytest.raises(compose.Mismatch):
+        compose.stage("chat.example.org", SPEC, "Hello there", run=page)
+    assert "cleared" in page.scripts[-1]
+
+
+def test_any_difference_is_refused_not_only_emptiness():
+    with pytest.raises(compose.Mismatch):
+        compose.stage("x", SPEC, "Hello there", run=Page(typed="Hello ther"))
+
+
+def test_a_page_with_no_addressee_is_refused():
+    with pytest.raises(compose.Mismatch):
+        compose.stage("x", SPEC, "Hello", run=Page(addressee=" "))
+
+
+def test_a_box_that_already_holds_text_is_refused_before_typing():
+    def run(part, code, **kw):
+        return {"result": json.dumps({"error": "box not empty", "typed": "Hello"})}
+    with pytest.raises(compose.AlreadyStaged):
+        compose.stage("x", SPEC, "Hello", run=run)
+
+
+def test_empty_text_and_a_missing_key_are_refused_before_any_script():
+    page = Page()
+    with pytest.raises(ValueError):
+        compose.stage("x", SPEC, "  ", run=page)
+    with pytest.raises(ValueError):
+        compose.stage("x", {"box": "#b"}, "Hi", run=page)
+    assert page.scripts == []
+
+
+def test_submit_presses_send_once_and_never_twice():
+    page = Page()
+    staged = compose.stage("x", SPEC, "Hello", run=page)
+    assert compose.submit("x", SPEC, staged, run=page) is True
+    with pytest.raises(compose.AlreadyStaged):
+        compose.submit("x", SPEC, staged, run=page)
+    assert sum("s.click()" in s for s in page.scripts) == 1
+
+
+def test_a_failed_submit_still_counts_as_submitted():
+    staged = compose.Staged("Ada Example", "Hello")
+
+    def boom(part, code, **kw):
+        raise RuntimeError("the tab went away")
+    with pytest.raises(RuntimeError):
+        compose.submit("x", SPEC, staged, run=boom)
+    with pytest.raises(compose.AlreadyStaged):
+        compose.submit("x", SPEC, staged, run=Page())
+
+
+def test_submit_refuses_when_the_page_changed():
+    def run(part, code, **kw):
+        return {"result": json.dumps({"error": "changed", "typed": "Hello", "addressee": "Someone Else"})}
+    with pytest.raises(compose.Mismatch, match="Someone Else"):
+        compose.submit("x", SPEC, compose.Staged("Ada Example", "Hello"), run=run)
+
+
+def test_the_submit_script_compares_inside_the_page_and_holds_both_values():
+    code = compose.submit_script(SPEC, compose.Staged("Ada \"A\" Example", "Hi\nthere"))
+    assert 'now!==want||to!==who' in code and code.index("now!==want") < code.index("s.click()")
+    assert json.dumps("Ada \"A\" Example") in code and json.dumps("Hi\nthere") in code
+
+
+def test_confirm_answers_true_false_and_unknown():
+    assert compose.confirm("x", SPEC, run=lambda p, c, **k: {"result": "true"}) is True
+    assert compose.confirm("x", SPEC, run=lambda p, c, **k: {"result": "false"}) is False
+    assert compose.confirm("x", SPEC, run=lambda p, c, **k: {"result": ""}) is None
+
+    def gone(p, c, **k):
+        raise LookupError("no tab")
+    assert compose.confirm("x", SPEC, run=gone) is None
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node to parse the page scripts")
+def test_the_page_scripts_parse_as_async_function_bodies(tmp_path):
+    staged = compose.Staged("Ada", "Hi")
+    for code in (compose.stage_script(SPEC, "Hi"), compose.clear_script(SPEC), compose.submit_script(SPEC, staged)):
+        f = tmp_path / "s.js"
+        f.write_text("new (async function(){}).constructor(" + json.dumps(code) + ");")
+        r = subprocess.run(["node", str(f)], capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
