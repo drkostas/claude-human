@@ -1158,6 +1158,39 @@ return "guarded";
 })"""
 
 
+def _refuse_payment(w: str, tab: str, app: str, url: str) -> None:
+    """Refused when the tab is on a payment host, or the page holds a payment provider's frame a
+    person can see or a card field. RuntimeError when that could not be read, since a page that was
+    not checked is not a page that is clear."""
+    host = payment_host(url)
+    if host:
+        raise Refused(f"{TAB_RULE} (the tab is a payment page ({host}))")
+    why = js_in(w, PAYMENT_PAGE_JS, app, tab=tab)
+    if why == "missing value":
+        raise RuntimeError("whether the page is a payment page could not be read, so the script "
+                           "did not run")
+    if why:
+        raise Refused(f"{TAB_RULE} ({why})")
+
+
+def _put_guard(w: str, tab: str, app: str) -> None:
+    """Put GUARD_JS into the tab's page, or RuntimeError when it did not go in."""
+    if js_in(w, f"{GUARD_JS}({json.dumps(TAB_RULE)})", app, tab=tab) != "guarded":
+        raise RuntimeError("the guard against writes to a password input could not be put into the "
+                           "page, so the script did not run")
+
+
+def _guard_off(w: str, tab: str, app: str, blocker=None) -> None:
+    """Switch the guard off for whatever runs in the page next. Past the deadline it gets
+    CLOSE_GRACE seconds of its own, as closing a window does in `run`, and behind a prompt it is
+    not tried."""
+    global _deadline
+    if not (blocker or blocked_by)():
+        _deadline = None
+        off = _escape(f'window.{GUARD_ON} = false; "off"')
+        osa(f'tell application "{app}" to execute {_target(w, tab)} javascript "{off}"', CLOSE_GRACE)
+
+
 def run_in_tab(part: str, code: str, *, timeout: float = 40, app: str = APP, blocker=None) -> dict:
     """Run `code` in the one open tab whose address contains `part`, on the page it holds now.
     Nothing is loaded, and no window or tab is brought forward or made active, so what an earlier
@@ -1183,32 +1216,395 @@ def run_in_tab(part: str, code: str, *, timeout: float = 40, app: str = APP, blo
     try:
         t = find_tab(part, app, timeout=timeout)
         w, tab = t["window"], t["tab"]
-        host = payment_host(t["url"])
-        if host:
-            raise Refused(f"{TAB_RULE} (the tab is a payment page ({host}))")
-        why = js_in(w, PAYMENT_PAGE_JS, app, tab=tab)
-        if why == "missing value":
-            raise RuntimeError("whether the page is a payment page could not be read, so the script "
-                               "did not run")
-        if why:
-            raise Refused(f"{TAB_RULE} ({why})")
+        _refuse_payment(w, tab, app, t["url"])
         guarded = True
-        if js_in(w, f"{GUARD_JS}({json.dumps(TAB_RULE)})", app, tab=tab) != "guarded":
-            raise RuntimeError("the guard against writes to a password input could not be put into the "
-                               "page, so the script did not run")
+        _put_guard(w, tab, app)
         result = _answer(w, code, app, blocker, timeout, tab=tab)
         refused = js_in(w, f'String(window.{REFUSED} || "")', app, tab=tab)
         if refused:
             raise Refused(refused)
         return {"result": result, "window": w, "tab": tab, "url": t["url"]}
     finally:
-        if guarded and not (blocker or blocked_by)():
-            # switched off for whatever runs in this page next; past the deadline it gets
-            # CLOSE_GRACE seconds of its own, as closing a window does in `run`
-            _deadline = None
-            off = _escape(f'window.{GUARD_ON} = false; "off"')
-            osa(f'tell application "{app}" to execute {_target(w, tab)} javascript "{off}"', CLOSE_GRACE)
+        if guarded:
+            _guard_off(w, tab, app, blocker)
         _deadline = outer
+
+
+#: what the page shows, read at a gate and when a step times out
+SNAPSHOT_JS = ('JSON.stringify({url: location.href, title: document.title, '
+               'text: (document.body ? document.body.innerText : "").slice(0, 4000)})')
+
+#: the keys a step may carry
+STEP_KEYS = {"script", "wait", "name", "timeout", "gate", "irreversible", "show"}
+
+
+class StepTimeout(TimeoutError):
+    """A step of `run_steps` did not finish in its time, or the whole call ran out. `index`, `name`
+    and `waiting_for` say which step and what it waited for, `done` holds the steps that finished
+    (as in the result's "results"), and `page` is what the page showed then (None when it could not
+    be read)."""
+
+    def __init__(self, message, *, index, name, waiting_for, done, page):
+        super().__init__(message)
+        self.index, self.name, self.waiting_for, self.done, self.page = index, name, waiting_for, done, page
+
+
+def _check_steps(steps) -> list[dict]:
+    """The list of steps as a list of dictionaries, or ValueError saying what is wrong with it.
+    Nothing has run when this raises."""
+    if not isinstance(steps, (list, tuple)) or not steps:
+        raise ValueError("steps is a list of at least one step, each a dictionary with a script or a wait")
+    out, scripts = [], 0
+    for i, s in enumerate(steps):
+        if not isinstance(s, dict):
+            raise ValueError(f"step {i} is not a dictionary")
+        if set(s) - STEP_KEYS:
+            raise ValueError(f"step {i} has keys that are not steps' keys ({', '.join(sorted(set(s) - STEP_KEYS))})")
+        for k in ("script", "wait", "show", "name"):
+            if k in s and not (isinstance(s[k], str) and s[k].strip()):
+                raise ValueError(f"step {i}: {k} is a text that is not empty")
+        if "timeout" in s and not (isinstance(s["timeout"], (int, float)) and s["timeout"] > 0):
+            raise ValueError(f"step {i}: timeout is a number of seconds above 0")
+        if "script" in s and "wait" in s:
+            raise ValueError(f"step {i} has both a script and a wait, and a step is one or the other")
+        if "show" in s and not s.get("gate"):
+            raise ValueError(f"step {i}: show says what to read at a gate, and this step is not one")
+        if not s.get("gate") and "script" not in s and "wait" not in s:
+            raise ValueError(f"step {i} has no script and no wait")
+        if s.get("irreversible"):
+            if s.get("gate"):
+                raise ValueError(f"step {i} is both a gate and irreversible, and a gate is never run")
+            if "script" not in s:
+                raise ValueError(f"step {i} is irreversible and has no script")
+            if scripts:
+                raise ValueError(f"step {i} is irreversible, so it must be the first script of its call. "
+                                 f"Stop the earlier steps at a gate, read what the page shows, and run "
+                                 f"the act in a call of its own")
+        if "script" in s and not s.get("gate"):
+            scripts += 1
+        out.append(dict(s))
+    return out
+
+
+def _snapshot(w: str, tab: str, app: str, wait: float = 3.0) -> dict | None:
+    """What the page shows ({"url", "title", "text"}), or None when it cannot be read in `wait` s."""
+    global _deadline
+    keep, _deadline = _deadline, time.monotonic() + wait
+    try:
+        got = json.loads(js_in(w, SNAPSHOT_JS, app, tab=tab))
+        return got if isinstance(got, dict) else None
+    except (RuntimeError, ValueError):
+        return None
+    finally:
+        _deadline = keep
+
+
+def _wait_for(w: str, tab: str, app: str, cond: str, blocker) -> None:
+    """Return when `cond` holds on the page, TimeoutError at the deadline."""
+    error = None
+    while True:
+        try:
+            if js_in(w, f"!!({cond})", app, tab=tab) == "true":
+                return
+        except RuntimeError as e:
+            _refuse_if_blocked(blocker)
+            if time.monotonic() < _deadline:      # a call cut by this step's own end says nothing
+                error = str(e)
+        if time.monotonic() >= _deadline:
+            _refuse_if_blocked(blocker)
+            raise TimeoutError(f"it did not hold in time" + (f", and the last error was: {_short(error)}" if error else ""))
+        time.sleep(0.5)
+
+
+def run_steps(part: str, steps, *, timeout: float = 120, step_timeout: float = 20, app: str = APP,
+              blocker=None) -> dict:
+    """Run a list of steps in the one open tab whose address contains `part`, on the page it holds,
+    with nothing loaded and no window or tab brought forward (as `run_in_tab`). Each step is a
+    dictionary with one of
+
+    - "script": JavaScript to run, answered as `run_in_tab` answers;
+    - "wait": a condition on the page that must hold before the next step. It is checked again and
+      again, so it can wait for what the step before it caused (`run` checks its condition only
+      before its script);
+
+    and, on any step, "name" (shown in results and errors), "timeout" (seconds for this step, `step_timeout`
+    when absent, and never more than what is left of `timeout`, the ceiling for the whole call),
+    "gate" and "irreversible".
+
+    A step marked "gate" is never run. The list stops before it and the result says so ("stopped":
+    "gate", "gate": its number) and shows what the page shows there ("page": address, title and the
+    first 4000 characters of the visible text, and "shown", the answer of the gate's "show" script,
+    when it has one). The caller reads that. The act that cannot be taken back (send, confirm a
+    cancellation, pay) is then a second call, so it is confirmed against what was on the screen and
+    never against what a script predicted. To keep that true, a step marked "irreversible" is
+    refused, before anything runs, unless it is the first script step of its call (waits may come
+    before it, to check the page is the one expected, and steps after it may read the result).
+
+    The tab is chosen once, by `find_tab`, and its window and tab ids are kept, so a flow that moves
+    the page to another address stays in its tab. The refusals of `run_in_tab` (TAB_RULE) apply to
+    every step, wait steps included: a flow can reach a payment page between two steps, so the
+    payment check and the guard against writes to a password input are made again before each one,
+    and the guard is switched off when the call ends.
+
+    Returns {"results": [{"index", "name", "kind", "result"}], "stopped": None or "gate", "gate",
+    "page", "window", "tab", "url"}. The first step that does not finish raises StepTimeout (a
+    TimeoutError that says which step and what it waited for, and holds what finished). Refused and
+    ValueError (a script that does not parse) say the step as well, as `index`, with what finished
+    as `done`. A prompt that holds Apple Events raises Blocked, as in `run`."""
+    steps = _check_steps(steps)
+    _refuse_if_blocked(blocker)
+    global _deadline
+    outer = _deadline
+    whole_end = time.monotonic() + timeout
+    _deadline = whole_end
+    guarded, w, tab, url, done = False, None, None, None, []
+    try:
+        t = find_tab(part, app, timeout=timeout)
+        w, tab, url = t["window"], t["tab"], t["url"]
+        for i, s in enumerate(steps):
+            name = s.get("name", "")
+            own = float(s.get("timeout", step_timeout))
+            began = time.monotonic()
+            end = min(whole_end, began + own)
+            _deadline = end
+            kind = "wait" if "wait" in s else "script"
+            what = s["wait"] if kind == "wait" else "the script's answer"
+            try:
+                url = js_in(w, "location.href", app, tab=tab)
+                _refuse_payment(w, tab, app, url)
+                guarded = True
+                _put_guard(w, tab, app)
+                if s.get("gate"):
+                    shown = _answer(w, s["show"], app, blocker, own, tab=tab) if "show" in s else None
+                    got = {"results": done, "stopped": "gate", "gate": i, "page": _snapshot(w, tab, app),
+                           "window": w, "tab": tab, "url": url}
+                    if shown is not None:
+                        got["shown"] = shown
+                    return got
+                if kind == "wait":
+                    _wait_for(w, tab, app, s["wait"], blocker)
+                    result = True
+                else:
+                    result = _answer(w, s["script"], app, blocker, own, tab=tab)
+                    refused = js_in(w, f'String(window.{REFUSED} || "")', app, tab=tab)
+                    if refused:
+                        raise Refused(refused)
+            except Blocked:
+                raise
+            except Refused as e:
+                e.index, e.done = i, list(done)
+                raise
+            except ValueError as e:
+                err = ValueError(f"step {i}{' (' + name + ')' if name else ''}: {e}")
+                err.index, err.done = i, list(done)
+                raise err from e
+            except (TimeoutError, RuntimeError) as e:
+                if not isinstance(e, TimeoutError) and time.monotonic() < end:
+                    raise
+                ceiling = whole_end <= began + own
+                said = (f"step {i}{' (' + name + ')' if name else ''} timed out after "
+                        f"{(timeout if ceiling else own):g} s waiting for {what}"
+                        + (", the time of the whole call" if ceiling else "") + f" ({e})")
+                raise StepTimeout(said, index=i, name=name, waiting_for=what, done=list(done),
+                                  page=_snapshot(w, tab, app)) from e
+            done.append({"index": i, "name": name, "kind": kind, "result": result})
+        return {"results": done, "stopped": None, "gate": None, "page": None, "window": w, "tab": tab,
+                "url": url}
+    finally:
+        if guarded:
+            _guard_off(w, tab, app, blocker)
+        _deadline = outer
+
+
+#: the pages' video players, which print black when a saved page is read offline
+PLAYER_HOSTS = r"vimeo\.com|youtube\.com|youtube-nocookie\.com"
+
+
+def prepare_js(step_ms: int = 350, settle_ms: int = 2000, max_ms: int = 60000) -> str:
+    """Pure. The script `save_page` runs in the page before it saves it.
+
+    Images that wait to be seen (loading="lazy"), hidden ones included, are made eager first.
+    It replaces each video player (PLAYER_HOSTS) by the page's own og:image, at the player's size and
+    with a play mark, because a player prints black offline. It scrolls the page through once, so
+    images that load only when seen are asked for, and then waits until every image has finished
+    (loaded, or failed) and the page's height has not changed for `settle_ms`. It answers JSON with
+    swapped, players_left (players it could not swap, for want of an og:image), images, broken (images
+    that finished with no width), not_loaded (still loading when `max_ms` ran out) and height."""
+    return r"""(function(C){
+window.__claude_r = undefined;
+var meta = document.querySelector('meta[property="og:image"]') || document.querySelector('meta[name="twitter:image"]');
+var og = (meta && meta.content) || "", swapped = 0, left = 0, re = new RegExp(C.players);
+var fr = document.querySelectorAll("iframe");
+for (var i = 0; i < fr.length; i++) {
+  var f = fr[i];
+  if (!re.test(f.src || "")) continue;
+  if (!og) { left++; continue; }
+  var box = document.createElement("div");
+  box.style.cssText = "position:relative;width:" + f.offsetWidth + "px;height:" + f.offsetHeight + "px;background:#000;overflow:hidden";
+  var img = document.createElement("img");
+  img.loading = "eager"; img.setAttribute("data-claude-poster", "1"); img.src = og;
+  img.style.cssText = "width:100%;height:100%;object-fit:cover;display:block";
+  var play = document.createElement("div");
+  play.style.cssText = "position:absolute;left:50%;top:50%;width:0;height:0;margin:-22px 0 0 -14px;border-left:38px solid rgba(255,255,255,.9);border-top:22px solid transparent;border-bottom:22px solid transparent";
+  box.appendChild(img); box.appendChild(play);
+  f.replaceWith(box); swapped++;
+}
+Array.prototype.forEach.call(document.images, function(m){ if (m.loading === "lazy") m.loading = "eager"; });
+var y = 0, scrolled = false, began = Date.now(), height = -1, changed = Date.now();
+var iv = setInterval(function(){
+  var all = Array.prototype.slice.call(document.images);
+  var h = document.documentElement.scrollHeight;
+  if (h !== height) { height = h; changed = Date.now(); }
+  if (!scrolled) {
+    y += 700; window.scrollTo(0, y);
+    if (y > h + 700) { scrolled = true; window.scrollTo(0, 0); changed = Date.now(); }
+    return;
+  }
+  var pending = all.filter(function(m){ return !m.complete; }).length;
+  var broken = all.filter(function(m){ return m.complete && m.naturalWidth === 0; }).length;
+  var over = Date.now() - began > C.max;
+  if ((pending === 0 && Date.now() - changed >= C.settle) || over) {
+    clearInterval(iv);
+    window.__claude_r = JSON.stringify({swapped: swapped, players_left: left, images: all.length,
+                                        broken: broken, not_loaded: pending, height: h});
+  }
+}, C.step);
+return "started";
+})(""" + json.dumps({"players": PLAYER_HOSTS, "step": step_ms, "settle": settle_ms, "max": max_ms}) + ")"
+
+
+def _file_settled(path: Path, timeout: float, step: float = 1.0) -> int:
+    """The size of `path` once it exists, is not empty and is the same on two reads `step` seconds
+    apart. Brave's save command returns before the file is written, so the file is waited for.
+    TimeoutError after `timeout` seconds."""
+    end, last = time.monotonic() + timeout, -1
+    while True:
+        size = path.stat().st_size if path.exists() else 0
+        if size > 0 and size == last:
+            return size
+        last = size
+        if time.monotonic() >= end:
+            raise TimeoutError(f"{path} was not written (or kept growing) within {timeout:g} s of the save")
+        time.sleep(step)
+
+
+def _need_playwright() -> None:
+    try:
+        import playwright.sync_api   # noqa: F401, PLC0415
+    except ImportError as e:
+        raise RuntimeError("a PDF is made with Playwright, which is not installed. Install the extra "
+                           "(pip install 'claude-human[pdf]') and then its browser (playwright install "
+                           "chromium). Nothing was installed by this call") from e
+
+
+def _render_pdf(mhtml: str, pdf: str) -> None:
+    """Print a saved page as it looks on the screen, as one tall page (a page break in the middle of
+    a post reads badly), offline and with scripts off, so the file shows what was saved and loads
+    nothing."""
+    from playwright.sync_api import sync_playwright   # noqa: PLC0415
+    with sync_playwright() as p:
+        b = p.chromium.launch()
+        try:
+            page = b.new_context(viewport={"width": 1280, "height": 900}, java_script_enabled=False,
+                                 offline=True).new_page()
+            page.goto("file://" + mhtml, wait_until="load", timeout=60000)
+            page.emulate_media(media="screen")
+            h = page.evaluate("Math.max(document.documentElement.scrollHeight, "
+                              "document.body ? document.body.scrollHeight : 0)")
+            page.pdf(path=pdf, width="1280px", height=f"{min(h + 40, 14000)}px", print_background=True,
+                     margin={"top": "0", "bottom": "0", "left": "0", "right": "0"})
+        finally:
+            b.close()
+
+
+def save_page(url: str, out: str, kind: str | None = None, *, wait_for: str = READY, settle: float = 2.0,
+              timeout: float = 120, overwrite: bool = False, app: str = APP, blocker=None) -> dict:
+    """Save `url`, a page the person is signed in to, as a file at `out`. `kind` is "mhtml" (the
+    browser's own single file save) or "pdf" (the saved page printed offline as one tall page,
+    which needs Playwright, the `pdf` extra), and follows the name's ending when not given.
+    Returns {"path", "kind", "bytes", "swapped", "players_left", "images", "broken"}.
+
+    The page is opened in a window of its own, which is closed afterwards, and three things are done
+    before it is saved, each found by saving pages by hand:
+    - a video player (Vimeo, YouTube) prints black offline, so each is replaced by the page's own
+      og:image once the page has settled (`prepare_js`);
+    - every image, a cover image included, must have finished loading, so the page is scrolled
+      through once and the save waits for them (TimeoutError when some did not finish);
+    - Brave's save command returns before the file is written, so the file is waited for until it
+      exists and has stopped growing.
+    ValueError for a kind or a name it cannot take, FileExistsError for a file that is there
+    (unless `overwrite`). Nothing is written elsewhere, and nothing is installed."""
+    low = str(out).lower()
+    kind = kind or ("pdf" if low.endswith(".pdf") else "mhtml" if low.endswith((".mhtml", ".mht")) else None)
+    if kind not in ("pdf", "mhtml"):
+        raise ValueError("kind is pdf or mhtml, or the name of the file ends in .pdf or .mhtml")
+    if '"' in str(out) or "\\" in str(out) or "\n" in str(out):
+        raise ValueError("the file's name has a quote, a backslash or a line break, which AppleScript cannot take")
+    path = Path(out).expanduser().resolve()
+    if path.exists() and not overwrite:
+        raise FileExistsError(f"{path} is there already (overwrite=True replaces it)")
+    if kind == "pdf":
+        _need_playwright()
+    began = time.monotonic()
+    made = run(url, prepare_js(settle_ms=int(settle * 1000), max_ms=int(timeout * 600)), wait_for=wait_for,
+               keep_open=True, timeout=timeout, app=app, blocker=blocker)
+    window = made["window"]
+    saved = path if kind == "mhtml" else path.with_name(path.name + ".mhtml")
+    try:
+        try:
+            info = json.loads(made["result"])
+        except ValueError as e:
+            raise RuntimeError(f"the page did not report what it prepared ({_short(made['result'])})") from e
+        if info.get("not_loaded"):
+            raise TimeoutError(f"{info['not_loaded']} image(s) had not finished loading, so the page was not saved")
+        left = max(10.0, timeout - (time.monotonic() - began))
+        saved.unlink(missing_ok=True)
+        rc, said = osa(f'tell application "{app}" to save active tab of (first window whose id is {window}) '
+                       f'in (POSIX file "{saved}") as "single file"', min(left, 60))
+        if rc != 0:
+            raise RuntimeError(f"{app} could not save the page ({_short(said)})")
+        size = _file_settled(saved, left)
+        if kind == "pdf":
+            _render_pdf(str(saved), str(path))
+            size = path.stat().st_size
+    finally:
+        if kind == "pdf":
+            saved.unlink(missing_ok=True)
+        if not (blocker or blocked_by)():
+            osa(f'tell application "{app}" to close (first window whose id is {window})', CLOSE_GRACE)
+    return {"path": str(path), "kind": kind, "bytes": size, "swapped": info.get("swapped", 0),
+            "players_left": info.get("players_left", 0), "images": info.get("images", 0),
+            "broken": info.get("broken", 0)}
+
+
+def _save_main(a: list[str]) -> int:
+    opts, rest, i = {}, [], 0
+    while i < len(a):
+        if a[i] in ("--kind", "--timeout", "--settle", "--app") and i + 1 < len(a):
+            opts[a[i]] = a[i + 1]
+            i += 2
+        elif a[i] == "--overwrite":
+            opts[a[i]] = True
+            i += 1
+        else:
+            rest.append(a[i])
+            i += 1
+    if len(rest) != 2 or any(x.startswith("--") for x in rest):
+        print("usage: brave save URL OUT.pdf|OUT.mhtml [--kind pdf|mhtml] [--overwrite] [--timeout S] "
+              "[--settle S] [--app NAME]", file=sys.stderr)
+        return 2
+    try:
+        out = save_page(rest[0], rest[1], opts.get("--kind"), settle=float(opts.get("--settle", 2)),
+                        timeout=float(opts.get("--timeout", 120)), overwrite=bool(opts.get("--overwrite")),
+                        app=opts.get("--app", APP))
+    except (ValueError, FileExistsError) as e:
+        print(str(e), file=sys.stderr)
+        return 2
+    except (TimeoutError, RuntimeError) as e:
+        print(str(e), file=sys.stderr)
+        return 1
+    print(json.dumps(out))
+    return 0
 
 
 #: where Brave keeps each profile's saved logins
@@ -1256,6 +1652,12 @@ def main(argv: list[str]) -> int:
     more than one matched, or when it refused under TAB_RULE (a payment page, or a write to a
     password input). For a page of several steps, where loading it again would lose what an earlier
     step filled in.
+    `brave --tab-url PART --steps STEPS.json [--timeout S] [--step-timeout S] [--app NAME]`: run a
+    list of steps in that tab (`run_steps`), each a script or a condition to wait for, stopping at the
+    first that times out and before a step marked "gate"; the result as JSON on stdout, exit 3 at a
+    gate, 1 for a timeout, 2 for a refusal or a wrong list.
+    `brave save URL OUT.pdf|OUT.mhtml [--kind K] [--overwrite] [--timeout S] [--settle S] [--app NAME]`:
+    save a page the person is signed in to (`save_page`); the result as JSON on stdout.
     `brave has-login SITE`: exit 0 when a saved login matches the site, 1 when none, 2 when the
     login stores could not be read.
     `brave upload WINDOW SELECTOR FILE... [--done EXPR] [--settle S] [--timeout S] [--max-bytes N]
@@ -1264,6 +1666,8 @@ def main(argv: list[str]) -> int:
     a = list(argv)
     if a[:1] == ["upload"]:
         return _upload_main(a[1:])
+    if a[:1] == ["save"]:
+        return _save_main(a[1:])
     if a[:1] == ["has-login"]:
         if len(a) != 2:
             print("usage: brave has-login SITE", file=sys.stderr)
@@ -1316,18 +1720,22 @@ def main(argv: list[str]) -> int:
 def _tab_main(a: list[str]) -> int:
     opts, rest, i = {}, [], 0
     while i < len(a):
-        if a[i] in ("--tab-url", "--timeout", "--app") and i + 1 < len(a):
+        if a[i] in ("--tab-url", "--timeout", "--app", "--steps", "--step-timeout") and i + 1 < len(a):
             opts[a[i]] = a[i + 1]
             i += 2
         else:
             rest.append(a[i])
             i += 1
     other = [x for x in rest if x.startswith("--")]
-    if other or len(rest) != 1 or not opts.get("--tab-url"):
-        print("usage: brave --tab-url PART JS_FILE [--timeout S] [--app NAME] (it runs in a tab as "
-              "it is, so it takes no URL" + (f", and not {' '.join(other)}" if other else "") + ")",
+    steps = "--steps" in opts
+    if other or len(rest) != (0 if steps else 1) or not opts.get("--tab-url"):
+        print("usage: brave --tab-url PART JS_FILE [--timeout S] [--app NAME], or brave --tab-url PART "
+              "--steps STEPS.json [--timeout S] [--step-timeout S] [--app NAME] (it runs in a tab as it "
+              "is, so it takes no URL" + (f", and not {' '.join(other)}" if other else "") + ")",
               file=sys.stderr)
         return 2
+    if steps:
+        return _steps_main(opts)
     try:
         out = run_in_tab(opts["--tab-url"], Path(rest[0]).read_text(),
                          timeout=float(opts.get("--timeout", 40)), app=opts.get("--app", APP))
@@ -1340,6 +1748,59 @@ def _tab_main(a: list[str]) -> int:
     print(f"TAB {out['tab']} WINDOW {out['window']}", file=sys.stderr)
     print(out["result"])
     return 0
+
+
+def _read_steps(path: Path) -> list:
+    """The steps in a JSON file. A step may give "file" for its script and "show_file" for its show
+    script, a path beside the steps file. ValueError when the file is not a list of steps."""
+    try:
+        steps = json.loads(path.read_text())
+    except (OSError, ValueError) as e:
+        raise ValueError(f"{path} is not readable as JSON ({e})") from e
+    if not isinstance(steps, list):
+        raise ValueError(f"{path} holds a list of steps")
+    out = []
+    for s in steps:
+        if isinstance(s, dict):
+            s = dict(s)
+            for key, into in (("file", "script"), ("show_file", "show")):
+                if key in s:
+                    if into in s:
+                        raise ValueError(f"a step gives both {key} and {into}")
+                    try:
+                        s[into] = (path.parent / str(s.pop(key))).read_text()
+                    except OSError as e:
+                        raise ValueError(f"the file a step names cannot be read ({e})") from e
+        out.append(s)
+    return out
+
+
+def _steps_main(opts: dict) -> int:
+    """`brave --tab-url PART --steps FILE`: the result as JSON on stdout. Exit 0 when every step ran,
+    3 when it stopped at a gate (the expected stop, with what the page shows), 1 when a step timed
+    out or failed (stdout holds what finished and what the page showed), 2 when it refused under
+    TAB_RULE or the list or its file was wrong."""
+    try:
+        steps = _read_steps(Path(opts["--steps"]))
+        out = run_steps(opts["--tab-url"], steps, timeout=float(opts.get("--timeout", 120)),
+                        step_timeout=float(opts.get("--step-timeout", 20)), app=opts.get("--app", APP))
+    except (ValueError, LookupError, Refused) as e:
+        print(str(e), file=sys.stderr)
+        done = getattr(e, "done", None)
+        if done is not None:
+            print(json.dumps({"error": str(e), "index": e.index, "done": done}, ensure_ascii=False))
+        return 2
+    except StepTimeout as e:
+        print(str(e), file=sys.stderr)
+        print(json.dumps({"error": str(e), "index": e.index, "waiting_for": e.waiting_for,
+                          "done": e.done, "page": e.page}, ensure_ascii=False))
+        return 1
+    except (TimeoutError, RuntimeError) as e:
+        print(str(e), file=sys.stderr)
+        return 1
+    print(f"TAB {out['tab']} WINDOW {out['window']}", file=sys.stderr)
+    print(json.dumps(out, ensure_ascii=False))
+    return 3 if out["stopped"] == "gate" else 0
 
 
 def _upload_main(a: list[str]) -> int:

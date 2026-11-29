@@ -264,6 +264,8 @@ claude-human brave https://example.org/account read.js          # result on stdo
 claude-human brave https://example.org/login fill.js --keep-open # WINDOW <id> [YABAI <id>] on stderr
 claude-human brave - next.js --window <id>                      # continue in that window, on its page
 claude-human brave --tab-url forms.example.org/apply step.js     # the one open tab with that address, as it is
+claude-human brave --tab-url forms.example.org/apply --steps flow.json  # scripts and waits in order, in that tab
+claude-human brave save https://example.org/post post.pdf         # a signed-in page saved as pdf or mhtml
 ```
 
 The page opens in a new window of the person's own browser, which has their cookies and saved
@@ -279,6 +281,19 @@ passwords, never in one of their windows. The script may be async and assigns it
   PART, on its page as it is, with nothing loaded and nothing brought forward. Use it for a page of
   several steps, where loading the page again clears what an earlier step filled in. No match, or more
   than one, is refused before anything runs, and `brave.find_tab(part)` gives the tab.
+- A flow of several steps is one `--steps` call (`brave.run_steps`), not one call per step. A step is a
+  script or a `wait` (a condition on the page, checked again and again, so it can wait for what the
+  step before it caused), with its own `timeout` under the call's ceiling. It stops at the first step
+  that times out and says which step and what it waited for. Put `"gate": true` on the step that
+  cannot be taken back (send, confirm a cancellation, pay). The call never runs it. It stops before
+  it (exit 3) and returns what the page shows, you read that, and the act is a second call. In that
+  second call the act is marked `"irreversible": true`, which is refused unless it is the first script
+  step, so begin the call with a `wait` for the text you expect on the page.
+  The tool cannot tell which step is the act, so a flow that sends or confirms must mark that step
+  `gate` (first call) and `irreversible` (second call) itself. An unmarked Confirm runs like any step.
+- `brave save URL OUT.pdf|OUT.mhtml` (`brave.save_page`) saves a page the person is signed in to. It
+  swaps video players for the page's image, waits for every image and waits for the file to be
+  written. A PDF needs the `pdf` extra.
 - `run_in_tab` never fills a password or a payment field, and has no option to (`brave.TAB_RULE`,
   raised as `brave.Refused`, exit 2). A tab on a payment host (`brave.PAYMENT_HOSTS`), or a page with a
   payment provider's frame that a person can see or a card field, is refused before the script runs.
