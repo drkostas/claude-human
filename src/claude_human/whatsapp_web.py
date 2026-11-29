@@ -190,7 +190,10 @@ def open_title_js(title: str) -> str:
 #: (`data-pre-plain-text`) or a message container (`data-testid="msg-container"`). Its text is the LAST
 #: outermost selectable span inside that copyable line (inside the whole message when it has none). A reply
 #: also draws the message it quotes, with a selectable span of its own, before the reply's words, so the
-#: first span was the quoted text, and a reply was read as its sender saying the words it quoted
+#: first span was the quoted text, and a reply was read as its sender saying the words it quoted. The quote
+#: is a role=button inside the reply (pressing it shows the quoted message), so a span inside a role=button is
+#: never the message's own: a reply with no words of its own (a photo with no caption) took the quoted words
+#: as its text while the last span was the only rule
 MESSAGES = r"""(function(){var main=document.querySelector('#main');if(!main)return JSON.stringify(null);
 var seen={};var out=[];var els=main.querySelectorAll('[data-id]');
 for(var i=0;i<els.length;i++){var e=els[i];var id=e.getAttribute('data-id');if(!id||seen[id])continue;
@@ -200,7 +203,7 @@ if(!/^(true|false)_/.test(id)&&!(/^[0-9A-Za-z]{10,64}$/.test(id)&&(c||e.querySel
 seen[id]=1;var raw=c?c.getAttribute('data-pre-plain-text'):null;
 var scope=c||e,sp=scope.querySelectorAll('span.selectable-text'),s=null;
 for(var j=0;j<sp.length;j++){var p=sp[j].parentElement,inner=false;
-while(p&&p!==scope){if(p.matches('span.selectable-text')){inner=true;break;}p=p.parentElement;}if(!inner)s=sp[j];}
+while(p&&p!==scope){if(p.matches('span.selectable-text')||p.getAttribute('role')==='button'){inner=true;break;}p=p.parentElement;}if(!inner)s=sp[j];}
 if(!s)s=c;var text=s?(s.innerText||'').trim():'';
 var kind=text?'text':'other';if(!text){var l=e.querySelector('[aria-label]');if(l)kind=(l.getAttribute('aria-label')||'other').slice(0,40);}
 out.push({id:id,raw:raw,text:text,kind:kind});}
