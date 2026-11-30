@@ -134,6 +134,11 @@ return JSON.stringify(out);
 })()"""
 
 
+#: the starts of the headings of WhatsApp Web's notices, lower case with a plain apostrophe: a dialog
+#: with nothing to decide that ``open_chat_js`` may close when it covers a row
+NOTICE_HEADINGS = ("what's new",)
+
+
 def open_chat_js(title: str) -> str:
     """The script that opens the chat whose title is exactly `title`, as JSON: {"opened": bool}. It
     presses that one row and nothing else, and finds nothing for a title that is not in the list.
@@ -142,14 +147,32 @@ def open_chat_js(title: str) -> str:
     on the element under the pointer. So the row is scrolled into view, and the element at its centre
     gets the whole sequence a real mouse sends (pointerover, mouseover, mousemove, pointerdown,
     mousedown, pointerup, mouseup, click), from a primary mouse pointer with the button held on the
-    downs. "opened" only says the row was pressed; read ``OPEN_TITLE`` to see that the chat opened."""
+    downs. "opened" only says the row was pressed; read ``OPEN_TITLE`` to see that the chat opened.
+
+    A press reaches whatever is drawn at that point, so a dialog over the row takes it and the chat
+    never opens. When the element at the centre is inside a ``[role=dialog]``, nothing is pressed
+    and the answer is {"opened": false, "covered": <the dialog's heading, or "">}. A notice whose
+    heading starts with one of ``NOTICE_HEADINGS`` (an announcement with nothing to decide) is
+    closed with its Close button, and the answer then also says "closed": true, so the caller can
+    wait for it to go and run the script again. Any other dialog is left as it is, because it may
+    ask the person something. An element over the row that is not in a dialog changes nothing:
+    the row itself is pressed, as before."""
     return "(function(){" + _HELPERS + r"""
-var want=""" + json.dumps(title) + r""";var list=chatList();if(!list)return JSON.stringify({opened:false});
+var want=""" + json.dumps(title) + r""";var notices=""" + json.dumps(list(NOTICE_HEADINGS)) + r""";
+var list=chatList();if(!list)return JSON.stringify({opened:false});
 var spans=list.querySelectorAll('span[title]');for(var i=0;i<spans.length;i++){
 if(spans[i].getAttribute('title')!==want)continue;var row=spans[i].closest('[role=listitem],[role=row]')||spans[i];
 if(row.scrollIntoView)row.scrollIntoView({block:'center'});
 var b=row.getBoundingClientRect();var x=b.left+b.width/2,y=b.top+b.height/2;
-var at=document.elementFromPoint(x,y);var el=(at&&row.contains(at))?at:row;
+var at=document.elementFromPoint(x,y);
+var d=(at&&!row.contains(at)&&at.closest)?at.closest('[role=dialog]'):null;
+if(d){var h=d.querySelector('h1,h2,h3,[role=heading]');var head=h?words(h):'';var r={opened:false,covered:head};
+var low=head.replace(/[\u2018\u2019]/g,"'").toLowerCase();
+if(notices.some(function(n){return low.indexOf(n)===0;})){
+var c=[].filter.call(d.querySelectorAll('button,[role=button]'),function(e){
+return ((e.getAttribute('aria-label')||'').trim()||words(e))==='Close';})[0];if(c){c.click();r.closed=true;}}
+return JSON.stringify(r);}
+var el=(at&&row.contains(at))?at:row;
 var P=window.PointerEvent||MouseEvent;
 ['pointerover','mouseover','mousemove','pointerdown','mousedown','pointerup','mouseup','click'].forEach(function(t){
 var down=t==='pointerdown'||t==='mousedown';
