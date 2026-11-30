@@ -433,3 +433,70 @@ def test_a_reply_with_no_words_of_its_own_never_takes_the_words_it_quotes(inside
     raw = json.loads(json.loads(out.stdout))
     assert [(r["text"], r["kind"]) for r in raw] == [("Shall we meet on Thursday?", "text"), ("", "Photo")], \
         "the reply keeps no text and says what it is, and the quoted words stay with the message they quote"
+
+
+#: a row whose centre is under something else: a dialog (or not), with a heading and buttons (invented words)
+_COVERED = r"""
+var got=[];
+function El(name){this.name=name;}
+El.prototype.dispatchEvent=function(e){got.push({on:this.name,type:e.type});return true;};
+var MouseEvent=function(t,o){this.type=t;};var window={PointerEvent:MouseEvent};
+var row=new El('row');row.getBoundingClientRect=function(){return {left:10,top:200,width:300,height:60};};
+row.contains=function(e){return e===row;};row.scrollIntoView=function(){};
+function Btn(name,label,text){this.name=name;this.label=label;this.innerText=text;}
+Btn.prototype.getAttribute=function(n){return n==='aria-label'?this.label:null;};
+Btn.prototype.click=function(){got.push({on:this.name,type:'click'});};
+var ok=new Btn('ok',null,'OK'),close=new Btn('close','Close','');
+var heading=HEAD===null?null:{innerText:HEAD};
+var dialog={querySelector:function(q){return heading;},
+  querySelectorAll:function(q){return CLOSE?[ok,close]:[ok];}};
+var at={closest:function(q){return q==='[role=dialog]'&&IN_DIALOG?dialog:null;}};
+var span={getAttribute:function(){return 'A';},closest:function(){return row;}};
+var list={querySelectorAll:function(){return [span];}};
+var document={querySelector:function(q){return q==='#pane-side'?list:null;},
+  elementFromPoint:function(){return at;}};
+console.log(JSON.stringify({out:JSON.parse(SCRIPT),got:got}));
+"""
+
+
+def _covered(head, *, close=True, in_dialog=True):
+    """What open_chat_js answers, and what it pressed, when the row's centre is under another element."""
+    import shutil
+    import subprocess
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    prog = (_COVERED.replace("HEAD", json.dumps(head)).replace("CLOSE", json.dumps(close))
+            .replace("IN_DIALOG", json.dumps(in_dialog)).replace("SCRIPT", wa.open_chat_js("A")))
+    run = subprocess.run([node, "-e", prog], capture_output=True, text=True, timeout=30)
+    assert run.returncode == 0, run.stderr
+    return json.loads(run.stdout)
+
+
+def test_a_whats_new_notice_over_the_row_is_closed_and_the_row_is_not_pressed():
+    # a press under a dialog reaches the dialog, and the read said the chat "did not open" with no reason
+    res = _covered("What’s new on WhatsApp")
+    assert res["out"] == {"opened": False, "covered": "What’s new on WhatsApp", "closed": True}
+    assert res["got"] == [{"on": "close", "type": "click"}], "only its Close button is pressed"
+
+
+def test_any_other_dialog_over_the_row_is_named_and_nothing_is_pressed():
+    res = _covered("Turn on desktop notifications")
+    assert res["out"] == {"opened": False, "covered": "Turn on desktop notifications"}
+    assert res["got"] == []
+
+
+def test_a_whats_new_notice_without_a_close_button_is_named_and_nothing_is_pressed():
+    res = _covered("What's new", close=False)
+    assert res["out"] == {"opened": False, "covered": "What's new"} and res["got"] == []
+
+
+def test_a_dialog_with_no_heading_is_still_named_as_covering_the_row():
+    res = _covered(None)
+    assert res["out"] == {"opened": False, "covered": ""} and res["got"] == []
+
+
+def test_an_element_over_the_row_that_is_not_a_dialog_leaves_the_row_pressed_as_before():
+    res = _covered("What's new", in_dialog=False)
+    assert res["out"] == {"opened": True}
+    assert [g["on"] for g in res["got"]] == ["row"] * 8
