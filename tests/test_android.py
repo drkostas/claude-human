@@ -301,3 +301,52 @@ def test_read_refuses_when_the_focus_or_the_lock_changes_during_the_dump():
 def test_the_nodes_of_something_that_is_not_a_tree():
     assert android.nodes(None) is None and android.nodes("ERROR") is None
     assert android.nodes("<hierarchy><node text='a'") is None
+
+
+def cast(own_focus: str) -> str:
+    """`dumpsys window`'s display contents while the phone casts to a second display, laid out as a phone
+    printed them: the cast display's block first with no focus, then the phone's own screen."""
+    return ("WINDOW MANAGER DISPLAY CONTENTS (dumpsys window displays)\n"
+            "  Display: mDisplayId=6 (organized)\n"
+            "  mCurrentFocus=null\n"
+            "  mFocusedApp=null\n"
+            "  Display: mDisplayId=0 (organized)\n"
+            f"{own_focus}\n"
+            f"  mFocusedApp=ActivityRecord{{17 u0 {PKG}/.MainActivity t53}}\n"
+            "WINDOW MANAGER TOKENS (dumpsys window tokens)\n")
+
+
+def test_the_focus_of_a_casting_phone_is_its_own_screens():
+    assert android.focus_line(cast(APP_FOCUS)) == APP_FOCUS.strip()
+    assert android.focus_line(cast(SHADE)) == SHADE.strip()
+    # no display blocks: the first focus line, as before
+    assert android.focus_line(f"{APP_FOCUS}\n{SHADE}\n") == APP_FOCUS.strip()
+    # display 0's block without a focus line (a layout that keeps it with the windows): the first focus line
+    held_elsewhere = ("WINDOW MANAGER DISPLAY CONTENTS (dumpsys window displays)\n"
+                      "  Display: mDisplayId=0 (organized)\n  mFocusedApp=null\n"
+                      f"WINDOW MANAGER WINDOWS (dumpsys window windows)\n{APP_FOCUS}\n")
+    assert android.focus_line(held_elsewhere) == APP_FOCUS.strip()
+    # a focus line after display 0's block ends is never taken as display 0's: while casting it may be the cast's
+    casting_elsewhere = ("WINDOW MANAGER DISPLAY CONTENTS (dumpsys window displays)\n"
+                         "  Display: mDisplayId=6 (organized)\n  mCurrentFocus=null\n"
+                         "  Display: mDisplayId=0 (organized)\n  mFocusedApp=null\n"
+                         f"WINDOW MANAGER WINDOWS (dumpsys window windows)\n{APP_FOCUS}\n")
+    assert android.focus_line(casting_elsewhere) == "mCurrentFocus=null"
+    assert android.focus_line("") == ""
+
+
+def test_tap_and_read_work_while_the_phone_casts():
+    f = Fake([cast(APP_FOCUS)])
+    assert android.tap("dev", PKG, 10, 20, run=f, sleep=lambda s: None)[0] == "success" and len(f.taps()) == 1
+    f = Fake([cast(APP_FOCUS)], dumps=(tree(node("Sign in")),))
+    r = read(f, start=False)
+    assert r["outcome"] == "success" and [n["text"] for n in r["nodes"]] == ["Sign in"]
+
+
+def test_a_shade_on_a_casting_phones_own_screen_is_still_refused():
+    f = Fake([cast(SHADE)])
+    outcome, why = android.tap("dev", PKG, 10, 20, run=f, wait=0.01, sleep=lambda s: None)
+    assert outcome == "refused" and "NotificationShade" in why and not f.taps()
+    f = Fake([cast(SHADE)], dumps=(tree(node("secret")),))
+    r = read(f, start=False)
+    assert r["outcome"] == "refused" and r["nodes"] is None

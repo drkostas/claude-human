@@ -526,6 +526,9 @@ def test_an_install_with_no_dialog_still_reads_as_one_that_did_not_answer(apk):
 def test_only_the_focus_lines_name_a_dialog():
     assert android_install.prompt_shown(LOCKED_PROTECT) == "a Google Play Protect dialog"
     assert android_install.prompt_shown(HOME) is None
+    # a phone casting to a second display lists that display's empty focus first, and the dialog is still found
+    assert android_install.prompt_shown("  mCurrentFocus=null\n  mFocusedApp=null\n" + LOCKED_PROTECT) \
+        == "a Google Play Protect dialog"
     assert android_install.prompt_shown("  mLastFocus=...protectdialogs.activity.PlayProtectDialogsActivity\n") is None
 
 

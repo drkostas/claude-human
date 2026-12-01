@@ -17,6 +17,10 @@ tap also waits for all of these, and refuses with the reason when they do not ho
     hashed on the phone so only the hash travels. A drawer or a page still animating takes a tap
     meant for what comes after it.
 
+While the phone casts its screen to a television or another display, `dumpsys window` lists that
+display too, often first and with no focus, so the focus read is always the phone's own screen's
+(display 0, `focus_line`).
+
 `tap` refuses on a locked phone and brings the app forward when it is not focused (launch_how: its
 launcher activity with `am start -n`, the launcher intent, then a link the app opens; never `monkey`,
 which also injects a random event, and a rotation event turns auto-rotate back on). After the tap it reads the screen back with
@@ -73,6 +77,9 @@ BAND, STILL_GAP = 120, 0.4
 REPORTED, TEXT_MAX = 10, 60
 #: links that open an app when neither its launcher activity nor the launcher intent starts it from adb
 LINKS = {"com.viber.voip": "viber://chats"}
+#: the line that opens one display's block in `dumpsys window`'s display contents, and the phone's own screen
+DISPLAY_LINE = re.compile(r"^\s*Display: mDisplayId=(\d+)")
+OWN_DISPLAY = 0
 
 
 def _runner(adb: str, env: Mapping[str, str] | None) -> Runner:
@@ -91,10 +98,33 @@ def _read(serial: str, run: Runner, command: str) -> str | None:
     return out if code == 0 and out.strip() else None
 
 
+def focus_line(dump: str) -> str:
+    """Pure. The `mCurrentFocus` line of the phone's own screen in a `dumpsys window`, or "".
+
+    Each display has its own block in the dump, opened by a `Display: mDisplayId=N` line. While the
+    phone casts its screen, the cast display's block can come first with `mCurrentFocus=null`, and the
+    phone's own screen (display 0) follows, focused on the app in front, so the first focus line would
+    name no window at all. The line inside display 0's block is taken. A dump with no such block, or
+    whose display 0 block holds no focus line (a layout that keeps it with the windows), gives its
+    first focus line."""
+    first, display = "", None
+    for line in dump.splitlines():
+        opened = DISPLAY_LINE.match(line)
+        if opened:
+            display = int(opened.group(1))
+        elif line.startswith("WINDOW MANAGER"):
+            display = None
+        elif "mCurrentFocus" in line:
+            if display == OWN_DISPLAY:
+                return line.strip()
+            first = first or line.strip()
+    return first
+
+
 def focus(serial: str, run: Runner) -> str:
-    """The window that receives input now (its `mCurrentFocus` line), or ""."""
+    """The window that receives input now on the phone's own screen (its `mCurrentFocus` line), or ""."""
     _, out = run(["-s", serial, "shell", "dumpsys", "window"])
-    return next((line.strip() for line in out.splitlines() if "mCurrentFocus" in line), "")
+    return focus_line(out)
 
 
 def locked(serial: str, run: Runner) -> bool:
@@ -375,8 +405,7 @@ def nodes(xml: str | None) -> list[dict] | None:
 def _window(serial: str, run: Runner) -> tuple[str, bool]:
     """(the focused window's line, whether the keyguard shows), from one `dumpsys window`."""
     _, out = run(["-s", serial, "shell", "dumpsys", "window"])
-    now = next((line.strip() for line in out.splitlines() if "mCurrentFocus" in line), "")
-    return now, "isKeyguardShowing=true" in out
+    return focus_line(out), "isKeyguardShowing=true" in out
 
 
 def checked_read(serial: str, package: str, *, start: bool = True, link: str | None = None,
