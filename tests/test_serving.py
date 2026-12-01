@@ -439,7 +439,10 @@ def test_watch_running_prints_the_start_the_look_and_the_labels(held):
         assert m, line
         started, seen = (datetime.fromisoformat(x).timestamp() for x in m.groups())
         assert before - 0.01 <= started <= seen <= time.time() + 0.01
-        assert seen - started >= 0.2                      # the look came after the bound, and says when
+        # the look came after the bound, and says when. Both times are printed to the millisecond, cut and not
+        # rounded, so the printed gap can read up to 1 ms under the real one (CI read 39.110 and 38.910, a gap
+        # that subtracts to 0.19999998 at this size of float), and one print step is allowed
+        assert seen - started >= 0.2 - 0.001
         Held.gate.set()
         asker.join(5)
         ended = until(lambda: [m for m in logs if "has ended" in m])
