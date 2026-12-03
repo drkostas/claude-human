@@ -1300,3 +1300,108 @@ def test_the_answer_of_a_script_that_awaits_is_waited_for(monkeypatch):
     seen = iter([brave.ASYNC, brave.ASYNC_ERROR + "no editor"])
     with pytest.raises(RuntimeError, match="no editor"):
         brave._answer("7", "await 1", brave.APP, lambda: None, 5)
+
+
+# The read-only guard, run in node against a small stand-in for the page (the objects it replaces).
+READ_ONLY_PAGE = r"""
+globalThis.window = globalThis; window.frames = [];
+const sent = [];
+window.fetch = function(input, init){ sent.push("fetch " + ((init && init.method) || (input && input.method) || "GET")); return "fetched"; };
+class XMLHttpRequest { open(m){ sent.push("xhr " + m); } }
+class EventTarget { dispatchEvent(e){ sent.push("event " + e.type); return true; } }
+class HTMLElement extends EventTarget { click(){ sent.push("click"); } }
+class HTMLFormElement extends HTMLElement { submit(){ sent.push("submit"); } requestSubmit(){ sent.push("requestSubmit"); } }
+class HTMLInputElement extends HTMLElement {
+  get value(){ return this._v || "kept"; } set value(v){ this._v = String(v); sent.push("value"); }
+  get checked(){ return !!this._c; } set checked(v){ this._c = !!v; sent.push("checked"); } }
+class Document { execCommand(c){ sent.push("exec " + c); return true; } }
+Object.assign(window, {XMLHttpRequest, EventTarget, HTMLElement, HTMLFormElement, HTMLInputElement, Document});
+Object.defineProperty(window, "navigator", {value: {sendBeacon(){ sent.push("beacon"); return true; }}, configurable: true});
+window.WebSocket = function(){ sent.push("socket"); };
+window.open = function(){ sent.push("open"); };
+const out = {};
+out.guard = eval(GUARD + "(" + JSON.stringify(RULE) + ")");
+out.again = eval(GUARD + "(" + JSON.stringify(RULE) + ")");
+function tryit(name, f){ try { out[name] = String(f()); } catch (e) { out[name] = e.message; } }
+const field = new HTMLInputElement(), form = new HTMLFormElement(), doc = new Document();
+tryit("get", () => fetch("/inbox"));
+tryit("head", () => fetch("/inbox", {method: "head"}));
+tryit("post", () => fetch("/send", {method: "POST"}));
+tryit("request", () => fetch({method: "DELETE", url: "/x"}));
+tryit("xhrget", () => { new XMLHttpRequest().open("GET", "/a"); return "ok"; });
+tryit("xhrput", () => new XMLHttpRequest().open("PUT", "/a"));
+tryit("beacon", () => navigator.sendBeacon("/b", "x"));
+tryit("socket", () => new WebSocket("wss://example.org"));
+tryit("open", () => window.open("https://example.org"));
+tryit("submit", () => form.submit());
+tryit("requestSubmit", () => form.requestSubmit());
+tryit("click", () => field.click());
+tryit("event", () => field.dispatchEvent({type: "input"}));
+tryit("exec", () => doc.execCommand("insertText"));
+tryit("value", () => { field.value = "someone"; });
+tryit("checked", () => { field.checked = true; });
+tryit("read", () => field.value);
+out.refused = window.__claude_refused;
+tryit("unfetch", () => { "use strict"; window.fetch = function(){ return "free"; }; return fetch("/x", {method: "POST"}); });
+tryit("unproto", () => { delete HTMLElement.prototype.click; return field.click(); });
+tryit("switch", () => { window.__claude_read_only = false; return eval(GUARD + "(" + JSON.stringify(RULE) + ")") + " " + window.__claude_read_only; });
+out.sent = sent;
+console.log(JSON.stringify(out));
+"""
+
+
+def test_the_read_only_guard_lets_a_script_read_and_refuses_every_write():
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    src = (f"const GUARD = {json.dumps(brave.READ_ONLY_JS)};\nconst RULE = {json.dumps(brave.READ_RULE)};\n"
+           f"{READ_ONLY_PAGE}")
+    r = subprocess.run([node, "-e", src], capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr
+    out = json.loads(r.stdout)
+    assert out["guard"] == "read only" and out["again"] == "read only", out
+    assert out["get"] == "fetched" and out["head"] == "fetched" and out["xhrget"] == "ok", out
+    assert out["read"] == "kept", out                                   # reading a field is fine
+    for k in ("post", "request", "xhrput", "beacon", "socket", "open", "submit", "requestSubmit", "click",
+              "event", "exec", "value", "checked"):
+        assert out[k].startswith(brave.READ_RULE + " (the script "), (k, out[k])
+    assert out["refused"].startswith(brave.READ_RULE), out
+    # nothing a script did to turn it off works: the replacements cannot be changed and there is no switch
+    for k in ("unfetch", "unproto"):
+        assert brave.READ_RULE in out[k] or "read only" in out[k] or "Cannot" in out[k], (k, out[k])
+    assert out["switch"] in ("read only true",) or "Cannot assign" in out["switch"], out
+    assert out["sent"] == ["fetch GET", "fetch head", "xhr GET"], out     # only the reads reached the page
+
+
+def test_run_read_only_checks_the_page_puts_both_guards_and_reports_a_refusal(monkeypatch):
+    calls = []
+    state = {"refused": ""}
+
+    def js_in(w, code, app, tab=None, **k):
+        calls.append(code[:40])
+        if code == "location.href":
+            return "https://shop.example.org/inbox"
+        if code == brave.PAYMENT_PAGE_JS:
+            return ""
+        if code.startswith(brave.GUARD_JS):
+            return "guarded"
+        if code.startswith(brave.READ_ONLY_JS):
+            return "read only"
+        if code.startswith("String(window.__claude_refused"):
+            return state["refused"]
+        return ""
+    monkeypatch.setattr(brave, "js_in", js_in)
+    monkeypatch.setattr(brave, "_answer", lambda w, code, app, blocker, timeout, tab=None: "3 unread")
+    monkeypatch.setattr(brave, "_guard_off", lambda *a, **k: calls.append("off"))
+    monkeypatch.setattr(brave, "blocked_by", lambda *a, **k: None)
+    out = brave.run_read_only("7", "41", "document.title")
+    assert out == {"result": "3 unread", "window": "7", "tab": "41", "url": "https://shop.example.org/inbox"}
+    order = [c for c in calls if c in ("off",) or c.startswith(("(function(R)", "(function(H)"))]
+    assert len(order) == 4 and order[-1] == "off", calls
+    state["refused"] = brave.READ_RULE + " (the script sent a POST request)"
+    with pytest.raises(brave.Refused, match="POST"):
+        brave.run_read_only("7", "41", "fetch('/send', {method: 'POST'})")
+    monkeypatch.setattr(brave, "js_in", lambda w, code, app, tab=None, **k: "https://checkout.stripe.com/"
+                        if code == "location.href" else "")
+    with pytest.raises(brave.Refused, match="payment page"):
+        brave.run_read_only("7", "41", "document.title")
