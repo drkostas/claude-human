@@ -1241,11 +1241,12 @@ READ_ONLY_ON = "__claude_read_only"
 #: XMLHttpRequest), navigator.sendBeacon, a WebSocket, window.open, a form's submit or requestSubmit,
 #: an element's click, any dispatchEvent, execCommand, and a write to the value or checked state of an
 #: input, a textarea or a select (so no sign-in, password or card field is filled either). Each
-#: replacement is non-configurable and there is no switch, so a script cannot turn the guard off; it
+#: replacement is non-configurable and there is no switch, so a script cannot turn the guard off, and it
 #: lasts until the tab loads another document. The page's own scripts run in another world and are
 #: not touched, so the page still works, and a click a script cannot make is the only way the page
-#: would act. A script built to get around it (from a frame it adds itself) is not stopped: this is
-#: a guard against a script that writes by mistake, not a sandbox.
+#: would act. It guards against a script that writes by mistake, and it is not a sandbox. A script
+#: written to evade it can still write, for example by creating its own frame and running there, so it
+#: is not a security boundary.
 READ_ONLY_JS = r"""(function(R){
 var W = window;
 if (W.__claude_read_only === true) return "read only";
@@ -1310,8 +1311,9 @@ def run_read_only(window: str, tab: str, code: str, *, timeout: float = 40, app:
     written in again. For a tab a caller keeps for reading (a signed-in tab kept in the background),
     found by its window and tab ids rather than by its address.
 
-    It guards against a script that writes by mistake and is not a sandbox: a script built to get
-    around it, from a frame it adds itself, is not stopped."""
+    It guards against a script that writes by mistake, and it is not a sandbox. A script written to
+    evade it can still write, for example by creating its own frame and running there, so it is not a
+    security boundary."""
     _refuse_if_blocked(blocker)
     global _deadline
     outer, _deadline = _deadline, time.monotonic() + timeout
