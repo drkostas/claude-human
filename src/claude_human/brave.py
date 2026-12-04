@@ -1308,7 +1308,10 @@ def run_read_only(window: str, tab: str, code: str, *, timeout: float = 40, app:
     at that call and raises Refused under READ_RULE. The guard has no switch and stays in that page
     until the tab loads another document, so load another page after the run when the tab is to be
     written in again. For a tab a caller keeps for reading (a signed-in tab kept in the background),
-    found by its window and tab ids rather than by its address."""
+    found by its window and tab ids rather than by its address.
+
+    It guards against a script that writes by mistake and is not a sandbox: a script built to get
+    around it, from a frame it adds itself, is not stopped."""
     _refuse_if_blocked(blocker)
     global _deadline
     outer, _deadline = _deadline, time.monotonic() + timeout
