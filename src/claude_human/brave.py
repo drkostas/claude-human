@@ -1230,6 +1230,108 @@ def run_in_tab(part: str, code: str, *, timeout: float = 40, app: str = APP, blo
         _deadline = outer
 
 
+READ_RULE = "a read-only run changes nothing on the page or on the site"
+
+#: where the read-only guard marks a page it is in
+READ_ONLY_ON = "__claude_read_only"
+
+#: Put in the isolated world for scripts before a read-only script runs, in the page and every
+#: same-origin frame it holds. From then on, in that document, a script can only read: it throws, and
+#: leaves its refusal in window.__claude_refused, on a request other than GET or HEAD (fetch,
+#: XMLHttpRequest), navigator.sendBeacon, a WebSocket, window.open, a form's submit or requestSubmit,
+#: an element's click, any dispatchEvent, execCommand, and a write to the value or checked state of an
+#: input, a textarea or a select (so no sign-in, password or card field is filled either). Each
+#: replacement is non-configurable and there is no switch, so a script cannot turn the guard off; it
+#: lasts until the tab loads another document. The page's own scripts run in another world and are
+#: not touched, so the page still works, and a click a script cannot make is the only way the page
+#: would act. A script built to get around it (from a frame it adds itself) is not stopped: this is
+#: a guard against a script that writes by mistake, not a sandbox.
+READ_ONLY_JS = r"""(function(R){
+var W = window;
+if (W.__claude_read_only === true) return "read only";
+function refuse(why){ var m = R + " (" + why + ")"; W.__claude_refused = m; W.__claude_r = "__REFUSED__";
+  throw new Error(m); }
+function fix(o, k, v){ if (o && k in o) Object.defineProperty(o, k, {value: v, writable: false, configurable: false}); }
+function reads(m){ m = String(m || "GET").toUpperCase(); return m === "GET" || m === "HEAD"; }
+function guard(w){
+  if (Object.getOwnPropertyDescriptor(w, "__claude_read_only")) return;
+  var f = w.fetch;
+  if (f) fix(w, "fetch", function(input, init){
+    var m = init && init.method ? init.method : (input && typeof input === "object" && input.method) || "GET";
+    if (!reads(m)) refuse("the script sent a " + String(m).toUpperCase() + " request");
+    return f.apply(this, arguments); });
+  if (w.XMLHttpRequest) { var o = w.XMLHttpRequest.prototype.open;
+    fix(w.XMLHttpRequest.prototype, "open", function(m){
+      if (!reads(m)) refuse("the script opened a " + String(m).toUpperCase() + " request");
+      return o.apply(this, arguments); }); }
+  if (w.navigator && w.navigator.sendBeacon) fix(w.navigator, "sendBeacon", function(){ refuse("the script sent a beacon"); });
+  if (w.WebSocket) fix(w, "WebSocket", function(){ refuse("the script opened a WebSocket"); });
+  fix(w, "open", function(){ refuse("the script opened a window"); });
+  if (w.HTMLFormElement) ["submit", "requestSubmit"].forEach(function(k){
+    fix(w.HTMLFormElement.prototype, k, function(){ refuse("the script submitted a form"); }); });
+  if (w.HTMLElement) fix(w.HTMLElement.prototype, "click", function(){ refuse("the script clicked an element"); });
+  if (w.EventTarget) fix(w.EventTarget.prototype, "dispatchEvent", function(e){
+    refuse("the script dispatched a " + (e && e.type ? e.type : "") + " event"); });
+  if (w.Document) fix(w.Document.prototype, "execCommand", function(c){ refuse("the script ran " + c); });
+  ["HTMLInputElement", "HTMLTextAreaElement", "HTMLSelectElement"].forEach(function(c){
+    if (!w[c]) return;
+    var P = w[c].prototype;
+    ["value", "checked", "selectedIndex"].forEach(function(k){
+      var d = Object.getOwnPropertyDescriptor(P, k);
+      if (!d || !d.set) return;
+      Object.defineProperty(P, k, {configurable: false, enumerable: d.enumerable, get: d.get,
+        set: function(){ refuse("the script set the " + k + " of a form field"); }});
+    });
+  });
+  Object.defineProperty(w, "__claude_read_only", {value: true, writable: false, configurable: false});
+}
+guard(W);
+for (var i = 0; i < W.frames.length; i++) { try { guard(W.frames[i]); } catch (e) {} }
+return "read only";
+})"""
+
+
+def _put_read_only(w: str, tab: str, app: str) -> None:
+    """Put READ_ONLY_JS into the tab's page, or RuntimeError when it did not go in."""
+    if js_in(w, f"{READ_ONLY_JS}({json.dumps(READ_RULE)})", app, tab=tab) != "read only":
+        raise RuntimeError("the read-only guard could not be put into the page, so the script did not run")
+
+
+def run_read_only(window: str, tab: str, code: str, *, timeout: float = 40, app: str = APP,
+                  blocker=None) -> dict:
+    """Run `code` in tab `tab` of window `window`, on the page it holds now, so that it can only read.
+    Nothing is loaded and nothing is brought forward. Returns {"result", "window", "tab", "url"}, with
+    the result found as `run` finds it.
+
+    The checks of run_in_tab come first (a payment page is refused, and no password input can be
+    written), then READ_ONLY_JS goes into the page, and a script that would change anything is stopped
+    at that call and raises Refused under READ_RULE. The guard has no switch and stays in that page
+    until the tab loads another document, so load another page after the run when the tab is to be
+    written in again. For a tab a caller keeps for reading (a signed-in tab kept in the background),
+    found by its window and tab ids rather than by its address."""
+    _refuse_if_blocked(blocker)
+    global _deadline
+    outer, _deadline = _deadline, time.monotonic() + timeout
+    guarded = False
+    try:
+        url = js_in(window, "location.href", app, tab=tab)
+        if not url or url == "missing value":
+            raise LookupError(f"tab {tab} of window {window} did not answer")
+        _refuse_payment(window, tab, app, url)
+        guarded = True
+        _put_guard(window, tab, app)
+        _put_read_only(window, tab, app)
+        result = _answer(window, code, app, blocker, timeout, tab=tab)
+        refused = js_in(window, f'String(window.{REFUSED} || "")', app, tab=tab)
+        if refused:
+            raise Refused(refused)
+        return {"result": result, "window": window, "tab": tab, "url": url}
+    finally:
+        if guarded:
+            _guard_off(window, tab, app, blocker)
+        _deadline = outer
+
+
 #: what the page shows, read at a gate and when a step times out
 SNAPSHOT_JS = ('JSON.stringify({url: location.href, title: document.title, '
                'text: (document.body ? document.body.innerText : "").slice(0, 4000)})')
