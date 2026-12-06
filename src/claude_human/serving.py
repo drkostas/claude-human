@@ -225,7 +225,12 @@ def watch_running(server, after_s: float, log: Callable[[str], None], *,
                     f"seen {wall(time.time())}): {r['request'] or 'request line not read yet'} "
                     f"from {r['client']}, thread {r['thread']}{_labels_text(r['labels'])}, waiting in\n"
                     f"{r['stack'].rstrip()}")
-            seen[key] = (r["request"], r["started_at"], r["labels"])
+            # The request line is read from the handler's frame, so between the handler's return and the
+            # thread's cleanup a look finds none. Keep what an earlier look read, or the end is logged as
+            # "request line not read" for a request whose line was known.
+            before = seen.get(key)
+            seen[key] = (r["request"] or (before[0] if before else None), r["started_at"],
+                         r["labels"] or (before[2] if before else r["labels"]))
         with server._idle:
             alive = {(ident, started) for ident, (started, _client, _at) in server._answering.items()}
         for key in [k for k in seen if k not in alive]:

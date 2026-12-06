@@ -424,6 +424,33 @@ def test_a_label_belongs_to_the_request_its_thread_answers(held):
     assert serving._labels == {} or until(lambda: serving._labels == {})
 
 
+def test_watch_running_keeps_the_request_line_a_late_look_cannot_read():
+    """A look after the handler returned, before its thread is cleaned up, reads no request line. The end is
+    still logged with the line an earlier look read."""
+    row = {"thread": 7, "started": 1.0, "started_at": 100.0, "client": "192.0.2.1", "stack": ""}
+    looks = [dict(row, seconds=0.3, request="GET /slow HTTP/1.1", labels={"step": "reading"}),
+             dict(row, seconds=0.4, request=None, labels={})]
+
+    class Fake:
+        _idle = threading.Lock()
+        _answering = {7: (1.0, ("192.0.2.1", 5), 100.0)}
+        calls = 0
+
+        def running(self, after_s):
+            Fake.calls += 1
+            if Fake.calls > len(looks):
+                Fake._answering = {}          # the thread is cleaned up after the late look
+                return []
+            return [looks[Fake.calls - 1]]
+    logs = []
+    stop = serving.watch_running(Fake(), after_s=0.2, log=logs.append, every_s=0.05)
+    try:
+        ended = until(lambda: [m for m in logs if "has ended" in m])
+        assert len(ended) == 1 and "GET /slow HTTP/1.1" in ended[0] and "step reading" in ended[0], ended
+    finally:
+        stop.set()
+
+
 def test_watch_running_prints_the_start_the_look_and_the_labels(held):
     port = held.server_address[1]
     logs = []
