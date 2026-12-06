@@ -1,11 +1,29 @@
 ---
 name: claude-human
-description: Use when an assistant has to act on a person's Mac or reach that person on an Android phone, through the claude-human package and @drkostas/expo-ntfy. Covers building and signing the sckshot and vhid_type helpers, the macOS grants each needs and what resets them, capturing the screen or one window, typing a password at the lock screen or into a SecurityAgent password panel with the person's consent, locking the Mac again afterwards, handing one window to the person's phone through the station so they can do a step themselves, delivering ntfy notifications to an Android phone that the OS does not stop, sending a notification to a person from Python or the command line with claude_human.notify, writing a scheduled watcher that tells a person or wakes a running Claude chat when a condition changes, opening a task for a person with claude_human.tasks that is asked once and closed only when a check says it is done, reading those tasks from a phone app with @drkostas/claude-human-client, retiring a macOS app so that nothing starts it again and undoing that retire step by step with claude_human.retire, and keeping a password manager CLI such as Bitwarden's bw to one session at a time with claude_human.session_lock. Also use it when a capture is black, white or slow, when a window list has empty titles, when typed keys do nothing, when taps from the station do nothing, when phone notifications stop arriving, when someone asks to be told when something happens, when an agent needs a person for a step it cannot do itself, when a quit app keeps coming back, or when a bw call answers "Vault is locked." in the middle of a run.
+description: Use when an assistant has to act on a person's Mac or reach that person on an Android phone through claude-human. It covers screenshots, typing at the lock screen or into a password panel, handing a window to their phone, phone notifications, telling someone when a condition changes, opening a task for a person, retiring a macOS app, and keeping a password manager CLI to one session. Also use it when a capture is black, keys or taps do nothing, notifications stop, or bw says the vault is locked.
 ---
 
 # claude-human
 
 This skill is for an assistant that works on a Mac a person also uses, and that needs the person now and then. The Python package `claude_human` captures the screen and types where macOS accepts only hardware keys. The npm package `@drkostas/expo-ntfy` brings messages to an Android phone without Firebase. Every rule below came from a failure on a real Mac or a real phone, and the failure catalogue at the end says how each one was caught.
+
+
+## When to use this skill
+
+Load it whenever one of these comes up.
+
+- Building and signing the sckshot and vhid_type helpers, and the macOS grants each needs and what resets them.
+- Capturing the screen or one window.
+- Typing a password at the lock screen or into a SecurityAgent password panel with the person's consent, and locking the Mac again afterwards.
+- Handing one window to the person's phone through the station, so they can do a step themselves.
+- Delivering ntfy notifications to an Android phone that the OS does not stop (with @drkostas/expo-ntfy).
+- Sending a notification to a person from Python or the command line with `claude_human.notify`.
+- Writing a scheduled watcher that tells a person or wakes a running Claude chat when a condition changes.
+- Opening a task for a person with `claude_human.tasks`, asked once and closed only when a check says it is done, and reading those tasks from a phone app with @drkostas/claude-human-client.
+- Retiring a macOS app so that nothing starts it again, and undoing that retire step by step with `claude_human.retire`.
+- Keeping a password manager CLI such as Bitwarden's bw to one session at a time with `claude_human.session_lock`.
+
+It also helps when a capture is black, white or slow, when a window list has empty titles, when typed keys do nothing, when taps from the station do nothing, when phone notifications stop arriving, when someone asks to be told when something happens, when an agent needs a person for a step it cannot do itself, when a quit app keeps coming back, or when a bw call answers "Vault is locked." in the middle of a run.
 
 ## Rules that come before any command
 
