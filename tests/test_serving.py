@@ -439,7 +439,12 @@ def test_watch_running_prints_the_start_the_look_and_the_labels(held):
         assert m, line
         started, seen = (datetime.fromisoformat(x).timestamp() for x in m.groups())
         assert before - 0.01 <= started <= seen <= time.time() + 0.01
-        assert seen - started >= 0.2                      # the look came after the bound, and says when
+        # The look came after the bound, and says when. Both times are printed to the millisecond and cut, not
+        # rounded, so their printed difference can be up to 1 ms short of the real one, and subtracting two times
+        # near 1.8e9 in floating point loses a little more (557.054 - 556.854 is 0.19999980926513672). So the bound
+        # allows the printing's 1 ms and a microsecond for the arithmetic, and the message shows the full value.
+        gap = seen - started
+        assert gap >= 0.2 - 0.001 - 1e-6, f"the look was printed {gap!r} s after the start, under the 0.2 s bound"
         Held.gate.set()
         asker.join(5)
         ended = until(lambda: [m for m in logs if "has ended" in m])
