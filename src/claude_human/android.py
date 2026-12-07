@@ -34,8 +34,10 @@ app's own window has focus and the phone is unlocked.
 
     claude-human android read --serial HOST:PORT --package com.example.app [--json] [--no-start]
 
-Two fingers (a pinch) are `android pinch`, in android_touch, behind the same checks. Reading a page
-in the phone's Chromium browser is `android browser`, in android_browser.
+Two fingers (a pinch) are `android pinch`, in android_touch, behind the same checks. Typing into an
+app's field is `android type`, and waiting until the person has put the phone down is
+`android wait-free`, both in android_type. Reading a page in the phone's Chromium browser is
+`android browser`, in android_browser.
 """
 from __future__ import annotations
 
@@ -529,7 +531,40 @@ def main(argv: list[str]) -> int:
     g.add_argument("--settle", type=float, default=1.0, help="seconds after the pinch before reading the focus")
     g.add_argument("--json", action="store_true", help="print the whole report as JSON")
     g.add_argument("--adb", default=ADB)
+    y = sub.add_parser("type", help="type text into an app's focused field, behind the same checks as tap, "
+                                    "and only while the keyboard serves that app's own field, never a password")
+    y.add_argument("--serial", required=True, help="the device, as adb names it (HOST:PORT or a serial)")
+    y.add_argument("--package", required=True, help="the app's package name")
+    y.add_argument("--text", required=True, help="the text, printable ASCII")
+    y.add_argument("--clear", action="store_true", help="empty the field first")
+    y.add_argument("--idle", type=float, default=3.0, help="seconds without input before typing (0: do not wait)")
+    y.add_argument("--wait", type=float, default=10.0, help="seconds to wait for every check before refusing")
+    y.add_argument("--settle", type=float, default=0.5, help="seconds between typing and reading the field back")
+    y.add_argument("--json", action="store_true", help="print the whole report as JSON")
+    y.add_argument("--adb", default=ADB)
+    w = sub.add_parser("wait-free", help="wait until the phone is awake, unlocked and untouched for a while; "
+                                         "exit 0 then, or 1 at the deadline")
+    w.add_argument("--serial", required=True, help="the device, as adb names it (HOST:PORT or a serial)")
+    w.add_argument("--idle", type=float, default=90.0, help="seconds without input that count as free")
+    w.add_argument("--until", type=float, default=3600.0, help="seconds to wait before giving up")
+    w.add_argument("--every", type=float, default=5.0, help="seconds between readings")
+    w.add_argument("--json", action="store_true", help="print the report as JSON")
+    w.add_argument("--adb", default=ADB)
     a = p.parse_args(argv)
+    if a.cmd in ("type", "wait-free"):
+        from claude_human import android_type   # noqa: PLC0415
+        if a.cmd == "wait-free":
+            report = android_type.wait_free(a.serial, idle=a.idle, until=a.until, every=a.every, adb=a.adb)
+            print(json.dumps(report, ensure_ascii=False, indent=1) if a.json
+                  else (f"FREE: {report['why']}" if report["outcome"] == "free" else f"TIMEOUT: {report['why']}"))
+            return 0 if report["outcome"] == "free" else 1
+        report = android_type.checked_type(a.serial, a.package, a.text, clear=a.clear, idle=a.idle,
+                                           wait=a.wait, settle=a.settle, adb=a.adb)
+        if a.json:
+            print(json.dumps(report, ensure_ascii=False, indent=1))
+        else:
+            print(android_type.summary(report) if report["outcome"] == "success" else f"REFUSED: {report['why']}")
+        return 0 if report["outcome"] == "success" else 2
     if a.cmd == "pinch":
         from claude_human import android_touch   # noqa: PLC0415
         report = android_touch.checked_pinch(a.serial, a.package, a.x, a.y, a.direction, span=a.span,
