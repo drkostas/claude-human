@@ -1530,3 +1530,155 @@ def test_the_cli_lists_profiles_and_passes_a_profile_to_run(monkeypatch, tmp_pat
     assert seen["profile"] == "Profile 2" and seen["new_profile"] is True
     assert brave.main(["https://app.example.org/", str(js)]) == 0
     assert seen["profile"] is None and seen["new_profile"] is False
+
+
+# --- a profile whose scripting is off is said so at once, never waited out ---
+
+OFF = ('36:112: execution error: Brave Browser got an error: Executing JavaScript through AppleScript is turned '
+       'off. To turn it on, from the menu bar, go to View > Developer > Allow JavaScript from Apple Events. (12)')
+
+
+def _scripting_off(monkeypatch):
+    calls = []
+
+    def osa(script, *a, **k):
+        calls.append(script)
+        if "execute" in script and "javascript" in script:
+            return (1, OFF)
+        if "get id of every window" in script:
+            return (0, "7")
+        return (0, "")
+    monkeypatch.setattr(brave, "osa", osa)
+    monkeypatch.setattr(brave.time, "sleep", lambda s: pytest.fail("a refusal that cannot change is not waited on"))
+    monkeypatch.setattr(brave, "blocked_by", lambda: None)
+    return calls
+
+
+def test_the_browsers_scripting_refusal_is_its_own_error_naming_the_setting(monkeypatch):
+    _scripting_off(monkeypatch)
+    with pytest.raises(brave.ScriptingOff, match="Allow JavaScript from Apple Events.*each profile"):
+        brave.js_in("7", "1")
+    assert issubclass(brave.ScriptingOff, RuntimeError), "callers that catch RuntimeError still see it"
+
+
+def test_an_other_script_error_is_still_a_plain_runtime_error(monkeypatch):
+    monkeypatch.setattr(brave, "osa", lambda *a, **k: (1, "execution error: Brave Browser got an error: x is not defined"))
+    with pytest.raises(RuntimeError) as got:
+        brave.js_in("7", "x")
+    assert not isinstance(got.value, brave.ScriptingOff)
+
+
+def test_reading_a_windows_address_does_not_hide_the_refusal_as_unreadable(monkeypatch):
+    _scripting_off(monkeypatch)
+    with pytest.raises(brave.ScriptingOff):
+        brave.address("7")
+
+
+def test_run_stops_at_the_first_refusal_instead_of_waiting_out_its_timeout(monkeypatch, tmp_path):
+    calls = _scripting_off(monkeypatch)
+    with pytest.raises(brave.ScriptingOff):
+        brave.run("https://app.example.org/", "1", window="7", timeout=40, state=tmp_path)
+    assert sum("javascript" in c for c in calls) == 1, "one script call, and no retry"
+    with pytest.raises(brave.ScriptingOff):
+        brave.run("-", "1", window="7", timeout=40, state=tmp_path)
+
+
+# --- a window is closed tab by tab, and a start never stops at the profile picker ---
+
+def _window_with_tabs(monkeypatch, tab_ids, *, gone=True):
+    said = []
+
+    def osa(script, *a, **k):
+        said.append(script)
+        if "get id of tabs of" in script:
+            return (0, ", ".join(tab_ids))
+        if "get id of every window" in script:
+            return (0, "8" if gone else "7, 8")
+        return (0, "")
+    monkeypatch.setattr(brave, "osa", osa)
+    return said
+
+
+def test_a_window_of_several_tabs_is_closed_tab_by_tab_and_then_as_a_window(monkeypatch):
+    # closing a window of several tabs can raise "Close all tabs?", which keeps the window, and closing
+    # the tabs under that question ended the whole browser
+    said = _window_with_tabs(monkeypatch, ["11", "12", "13"])
+    assert brave.close_window("7") is True
+    closes = [s for s in said if "close" in s]
+    assert closes == [f'tell application "{brave.APP}" to close (tab id 12 of window id 7)',
+                      f'tell application "{brave.APP}" to close (tab id 13 of window id 7)',
+                      f'tell application "{brave.APP}" to close (first window whose id is 7)']
+
+
+def test_a_window_still_listed_after_its_close_is_said_and_never_closed_again(monkeypatch):
+    said = _window_with_tabs(monkeypatch, ["11"], gone=False)
+    assert brave.close_window("7") is False
+    assert sum("close" in s for s in said) == 1, "one tab: only the window is closed, and only once"
+    monkeypatch.setattr(brave, "osa", lambda script, *a, **k: (1, "") if "every window" in script else (0, ""))
+    assert brave.close_window("7") is None, "windows that could not be read are unknown, not closed"
+    assert brave.close_window("not-an-id") is False
+
+
+def test_run_closes_its_own_window_tab_by_tab(monkeypatch, tmp_path):
+    tab = FakeTab("https://app.example.org/", {"https://app.example.org/": "done"})
+    closed = _closing(monkeypatch, tab)
+    inner, every = brave.osa, []
+
+    def osa(script, *a, **k):
+        if "close" in script:
+            every.append(script)
+        if "get id of tabs of" in script:
+            return (0, "21, 22")
+        return inner(script, *a, **k)
+    monkeypatch.setattr(brave, "osa", osa)
+    brave.keep("claude-a", "7", None, state=tmp_path)
+    brave.run("-", "1", window="7", state=tmp_path)
+    assert every == [f'tell application "{brave.APP}" to close (tab id 22 of window id 7)',
+                     f'tell application "{brave.APP}" to close (first window whose id is 7)']
+    assert closed == every[1:]
+
+
+def test_a_start_names_a_profile_only_when_the_browser_would_show_its_picker(tmp_path):
+    def state(cache, active=None, last=None):
+        root = tmp_path / str(len(list(tmp_path.iterdir())))
+        prof = {"info_cache": {k: {"name": k} for k in cache}}
+        if active is not None:
+            prof["last_active_profiles"] = active
+        if last:
+            prof["last_used"] = last
+        root.mkdir()
+        (root / "Local State").write_text(json.dumps({"profile": prof}))
+        return root
+
+    assert brave.startup_profile(state(["Default"], [])) is None, "one profile: no picker"
+    assert brave.startup_profile(state(["Default", "Profile 1"], ["Profile 1"])) is None, "its last profiles reopen"
+    assert brave.startup_profile(state(["Default", "Profile 1"], [], "Profile 1")) == "Default"
+    assert brave.startup_profile(state(["Default", "Profile 1"], None, "Profile 1")) == "Default"
+    assert brave.startup_profile(state(["Profile 1", "Profile 2"], [], "Profile 2")) == "Profile 2"
+    assert brave.startup_profile(tmp_path / "missing") is None
+
+
+def test_opening_passes_the_profile_that_avoids_the_picker(monkeypatch, tmp_path):
+    (tmp_path / "Local State").write_text(json.dumps({"profile": {
+        "info_cache": {"Default": {}, "Profile 1": {}}, "last_active_profiles": [], "last_used": "Profile 1"}}))
+    ran = []
+    monkeypatch.setattr(brave.subprocess, "run", lambda args, **k: ran.append(args) or subprocess.CompletedProcess(args, 0))
+    assert brave.Processes(root=tmp_path).open() is True
+    assert ran == [["/usr/bin/open", "-a", brave.APP, "--args", "--restore-last-session", "--profile-directory=Default"]]
+    (tmp_path / "Local State").write_text(json.dumps({"profile": {"info_cache": {"Default": {}}}}))
+    brave.Processes(root=tmp_path).open()
+    assert ran[-1] == ["/usr/bin/open", "-a", brave.APP, "--args", "--restore-last-session"]
+
+
+def test_a_browser_that_answers_with_no_window_has_not_come_back(monkeypatch):
+    # the profile picker answers a tab listing with no tabs, and a restart that read that as success
+    # reported a browser back with every window still missing
+    monkeypatch.setattr(brave, "list_tabs", lambda *a, **k: [])
+    assert brave.Processes().answers() is False
+    monkeypatch.setattr(brave, "list_tabs", lambda *a, **k: None)
+    assert brave.Processes().answers() is False
+    monkeypatch.setattr(brave, "list_tabs", lambda *a, **k: [{"window": "7", "tab": "1", "url": "about:blank", "title": ""}])
+    assert brave.Processes().answers() is True
+    p = FakeProcs(pids=(), answers_after=10**6)
+    outcome, detail = brave.start(procs=p, answer_wait=6)
+    assert outcome == "failure" and "showed no window" in detail["message"] and "profile picker" in detail["message"]

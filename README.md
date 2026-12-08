@@ -200,6 +200,13 @@ stay signed in, one per profile. `claude-human brave profiles` lists them as fol
 makes an empty profile there and the page would be signed in to nothing. Add `--new-profile` to make one
 on purpose. A `--keep-open` window is reused only by a run in the same profile.
 
+A new profile starts with "Allow JavaScript from Apple Events" (View, Developer) off. The browser then runs
+no script in its windows, and a run says so at once (`brave.ScriptingOff`) instead of waiting out its
+timeout. A new profile can also ask "Close all tabs?" before it closes a window of several tabs, so a run
+closes its own window tab by tab (`brave.close_window`). And with more than one profile, a browser that last
+quit with no window open shows its profile picker at the next start, so `brave.start` and `brave.restart`
+name a profile then and count only once the browser lists a tab.
+
 ```bash
 claude-human brave profiles                                            # Default<TAB>Person
 claude-human brave https://example.org/ read.js --profile "Profile 1"  # in that profile's window
