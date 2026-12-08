@@ -321,6 +321,11 @@ passwords, never in one of their windows. The script may be async and assigns it
   refusal as that rule, never as the tool failing. `brave.run` has no such guard.
 - `--window` takes the browser's own window id (the WINDOW line), never the YABAI one. An id the
   browser does not know is refused at once.
+- `--profile FOLDER` (`brave.run(..., profile=)`) opens the window in that profile of the browser, so
+  a second account of one site lives in its own profile. `claude-human brave profiles` lists the
+  folders. A folder the browser lacks is refused unless `--new-profile`, since the browser would
+  otherwise make an empty profile and the page would read as signed out. `--profile` and `--window`
+  together are refused, and a kept window is reused only in its own profile.
 
 - A `--keep-open` run inside tmux reuses the window its tmux session kept last time while the browser
   still has it, so a flow of several steps keeps one window instead of leaving one per step.
