@@ -336,9 +336,17 @@ passwords, never in one of their windows. The script may be async and assigns it
 - `brave.tabs()` is the same listing with the browser's state folded in: `[]` when it is not
   running (known: nothing is open), `None` when it runs and did not answer (unknown). Never treat
   `None` as "no tabs", and never close or forget anything on the strength of it.
-- Close a tab with `brave.close_tab(window, tab)`, which reads the tabs back. There is no call that
-  closes a browser window: it goes away by itself when its last tab closes, and every other window
-  is the person's.
+- Close a tab with `brave.close_tab(window, tab)`, which reads the tabs back. Close only a window you
+  opened, with `brave.close_window(window)`: it closes the other tabs one by one and then the window,
+  and says whether the window is gone. A profile can ask "Close all tabs?" before closing a window of
+  several tabs, the window stays while it asks, and closing tabs under that question ended the whole
+  browser with every window. Every other window is the person's.
+- A new profile starts with "Allow JavaScript from Apple Events" off, and the browser then runs no
+  script in its windows. That is `brave.ScriptingOff`, raised at the first script and never waited
+  out. Turning it on is the person's choice, made per profile.
+- `brave.restart` and `brave.start` count only once the browser lists a tab. With more than one
+  profile, a browser that last quit with no window open opens its profile picker, which restores
+  nothing, so they name a profile then (`brave.startup_profile`).
 - After making a window in the person's browser while they work, the browser has come to the front.
   `screenshot.keep_front(was, front_app)` hands them back the app they were in, and
   `brave.bring_forward(window)` makes one of their own windows the one outside links open in again.

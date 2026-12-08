@@ -143,6 +143,16 @@ class Blocked(RuntimeError):
     """A prompt on screen holds every Apple Event to the browser, so nothing here can answer."""
 
 
+#: what a Chromium browser answers every script with while scripting is off for the window's profile
+SCRIPTING_OFF_TEXT = "Executing JavaScript through AppleScript is turned off"
+
+
+class ScriptingOff(RuntimeError):
+    """The browser runs no script in this window, because "Allow JavaScript from Apple Events" (View,
+    Developer) is off for the window's profile. It is a setting of each profile, and a new profile
+    starts with it off. Nothing changes by waiting, so it is never retried."""
+
+
 def answers(app: str = APP, wait: float = ANSWER_WAIT_S) -> bool:
     """True when the app answers one cheap Apple Event within `wait` seconds. An app that is not
     running counts as answering, and is not started by the question."""
@@ -290,11 +300,31 @@ def continue_where_left_off(root: Path | str = PROFILES_ROOT) -> list[str]:
     return changed
 
 
+def startup_profile(root: Path | str | None = None) -> str | None:
+    """The profile a start has to name so that the browser opens a window rather than its profile picker,
+    or None when it needs none. A Chromium browser with more than one profile that last quit with no
+    window open records no active profile, and then opens its picker ("Who's using ...?"), which restores
+    no session and waits for a person. The profile named then is Default, the browser's first, when it
+    has one, else the one used last. None too when the browser's `Local State` cannot be read."""
+    try:
+        state = json.loads((Path(PROFILES_ROOT if root is None else root).expanduser() / "Local State").read_text())
+        prof = state["profile"]
+        cache = prof.get("info_cache") or {}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    if not isinstance(cache, dict) or len(cache) < 2 or prof.get("last_active_profiles"):
+        return None
+    if "Default" in cache:
+        return "Default"
+    last = prof.get("last_used")
+    return last if last in cache else None
+
+
 class Processes:
     """What restart touches, replaced by a fake in tests."""
 
-    def __init__(self, app: str = APP, env: Mapping[str, str] | None = None):
-        self.app, self.env = app, env
+    def __init__(self, app: str = APP, env: Mapping[str, str] | None = None, root: Path | str | None = None):
+        self.app, self.env, self.root = app, env, root
 
     def pids(self) -> list[int]:
         try:
@@ -315,14 +345,18 @@ class Processes:
         return True
 
     def open(self) -> bool:
+        named = startup_profile(self.root)
         try:
-            return subprocess.run(["/usr/bin/open", "-a", self.app, "--args", "--restore-last-session"],
+            return subprocess.run(["/usr/bin/open", "-a", self.app, "--args", "--restore-last-session",
+                                   *([f"--profile-directory={named}"] if named else [])],
                                   capture_output=True, timeout=30, env=self.env).returncode == 0
         except (OSError, subprocess.TimeoutExpired):
             return False
 
     def answers(self) -> bool:
-        return list_tabs(self.app, timeout=20, env=self.env) is not None
+        """The browser lists at least one tab. A browser that answers with no window at all is showing
+        something that waits for a person (its profile picker, a first-run page), and has restored nothing."""
+        return bool(list_tabs(self.app, timeout=20, env=self.env))
 
     def prepare(self) -> list[str]:
         return continue_where_left_off()
@@ -372,8 +406,9 @@ def restart(app: str = APP, *, quit_wait: float = 60.0, answer_wait: float = 90.
     waited = 0.0
     while not p.answers():
         if waited >= answer_wait:
-            return "failure", {"message": f"{app} opened again but did not answer within {answer_wait:.0f} s",
-                               "how": how}
+            return "failure", {"message": f"{app} opened again but showed no window within {answer_wait:.0f} s "
+                                          f"(it did not answer, or it waits for a person on a page such as its "
+                                          f"profile picker)", "how": how}
         p.sleep(3)
         waited += 3
     return "success", {"message": f"{app} {how} and reopened its last session", "how": how}
@@ -398,7 +433,9 @@ def start(app: str = APP, *, answer_wait: float = 90.0, procs: Processes | None 
     waited = 0.0
     while not p.answers():
         if waited >= answer_wait:
-            return "failure", {"message": f"{app} opened but did not answer within {answer_wait:.0f} s"}
+            return "failure", {"message": f"{app} opened but showed no window within {answer_wait:.0f} s (it did "
+                                          f"not answer, or it waits for a person on a page such as its profile "
+                                          f"picker)"}
         p.sleep(3)
         waited += 3
     return "success", {"message": f"{app} was not running, and it reopened its last session"}
@@ -420,12 +457,33 @@ def tabs(app: str = APP, *, timeout: float = 30, env: Mapping[str, str] | None =
 CLOSE_READS, CLOSE_GAP = 4, 0.5
 
 
+def close_window(window: str, app: str = APP, *, timeout: float | None = None,
+                 env: Mapping[str, str] | None = None) -> bool | None:
+    """Close a window: its other tabs first, one by one, then the window. True when the browser no longer
+    lists it, False when it still does, None when its windows could not be read.
+
+    A browser profile can ask "Close all tabs?" before it closes a window of several tabs (a new Brave
+    profile does), and while that question is up the window stays, though the close was answered with no
+    error. Closing the tabs under that question ended the whole browser, every window with it (measured
+    with Brave). Closing one tab never asks, so the window is down to one tab before it is closed."""
+    if not str(window).isdigit():
+        return False
+    wait = CLOSE_GRACE if timeout is None else timeout
+    rc, out = osa(f'tell application "{app}" to get id of tabs of (first window whose id is {window})', wait, env=env)
+    ids = [t.strip() for t in out.split(",") if t.strip().isdigit()] if rc == 0 else []
+    for tab in ids[1:]:
+        osa(f'tell application "{app}" to close (tab id {tab} of window id {window})', wait, env=env)
+    osa(f'tell application "{app}" to close (first window whose id is {window})', wait, env=env)
+    after = _read_window_ids(app, env=env)
+    return None if after is None else str(window) not in after
+
+
 def close_tab(window: str, tab: str, app: str = APP, *, env: Mapping[str, str] | None = None,
               reads: int = CLOSE_READS, gap: float = CLOSE_GAP, sleep=time.sleep) -> str:
     """Close one tab by its id: "success" | "failure" | "unknown". Gone on a re-read is the only
     success, and a re-read that could not be taken is unknown. The tabs are read back up to `reads`
-    times, `gap` seconds apart, before a tab still listed counts as a failure. There is no function
-    here that closes a window: a window goes away by itself when its last tab closes."""
+    times, `gap` seconds apart, before a tab still listed counts as a failure. A window goes away by
+    itself when its last tab closes; `close_window` closes a whole window."""
     if not (str(window).isdigit() and str(tab).isdigit()):
         return "failure"
     osa(f'tell application "{app}" to close (tab id {tab} of window id {window})', 10, env=env)
@@ -606,6 +664,10 @@ def _js_once(window: str, code: str, app: str, tab: str | None = None) -> str:
     if rc == -1:
         raise RuntimeError(f"{app} did not answer the script in the time left")
     if rc != 0:
+        if SCRIPTING_OFF_TEXT in out:
+            raise ScriptingOff(f"{app} runs no script in this window: \"Allow JavaScript from Apple Events\" "
+                               f"(View, Developer) is off for the window's profile. It is a setting of each "
+                               f"profile, and a new profile starts with it off")
         raise RuntimeError(out or f"{app} refused the script and gave no reason (osascript exit {rc})")
     return out
 
@@ -654,6 +716,8 @@ def send(window: str, text: str, app: str = APP, *, chunk: int = CHUNK, tab: str
             held += len(_units(part)) // 2
             try:
                 got = _js_once(window, f"{slot}+={json.dumps(part)};String({slot}.length)", app, tab)
+            except ScriptingOff:
+                raise
             except RuntimeError as e:
                 raise RuntimeError(f"part {i + 1} of {len(parts)} did not reach the page: "
                                    f"{_short(str(e))}") from None
@@ -855,6 +919,8 @@ def address(window: str, app: str = APP) -> str | None:
     own settings, answers nothing, and None says so rather than guessing."""
     try:
         return js_in(window, "location.href", app)
+    except ScriptingOff:
+        raise
     except RuntimeError:
         return None
 
@@ -870,6 +936,8 @@ def _mark_document(window: str, app: str) -> str | None:
     mark = secrets.token_hex(8)
     try:
         return mark if js_in(window, f'window.{DOC_MARK} = "{mark}"', app) == mark else None
+    except ScriptingOff:
+        raise
     except RuntimeError:
         return None
 
@@ -878,6 +946,8 @@ def _still_marked(window: str, app: str, mark: str) -> bool | None:
     """Whether the window still holds the document `mark` was left in, or None when it cannot be read."""
     try:
         return js_in(window, f'window.{DOC_MARK} === "{mark}"', app) == "true"
+    except ScriptingOff:
+        raise
     except RuntimeError:
         return None
 
@@ -993,6 +1063,8 @@ def _run_within(url, code, wait_for, timeout, keep_open, window, key, app, state
             try:
                 if js_in(window, f"!!({wait_for})", app) == "true":
                     break
+            except ScriptingOff:
+                raise
             except RuntimeError as e:
                 error = str(e)
                 _refuse_if_blocked(blocker)
@@ -1010,7 +1082,7 @@ def _run_within(url, code, wait_for, timeout, keep_open, window, key, app, state
         # gets CLOSE_GRACE seconds of its own
         if (owned and not keep_open or (ending and ok)) and not (blocker or blocked_by)():
             _deadline = None
-            osa(f'tell application "{app}" to close (first window whose id is {window})', CLOSE_GRACE)
+            close_window(window, app)
             if ending:
                 ending.unlink(missing_ok=True)
 
@@ -1458,6 +1530,8 @@ def _snapshot(w: str, tab: str, app: str, wait: float = 3.0) -> dict | None:
     try:
         got = json.loads(js_in(w, SNAPSHOT_JS, app, tab=tab))
         return got if isinstance(got, dict) else None
+    except ScriptingOff:
+        raise
     except (RuntimeError, ValueError):
         return None
     finally:
@@ -1471,6 +1545,8 @@ def _wait_for(w: str, tab: str, app: str, cond: str, blocker) -> None:
         try:
             if js_in(w, f"!!({cond})", app, tab=tab) == "true":
                 return
+        except ScriptingOff:
+            raise
         except RuntimeError as e:
             _refuse_if_blocked(blocker)
             if time.monotonic() < _deadline:      # a call cut by this step's own end says nothing
@@ -1736,7 +1812,7 @@ def save_page(url: str, out: str, kind: str | None = None, *, wait_for: str = RE
         if kind == "pdf":
             saved.unlink(missing_ok=True)
         if not (blocker or blocked_by)():
-            osa(f'tell application "{app}" to close (first window whose id is {window})', CLOSE_GRACE)
+            close_window(window, app)
     return {"path": str(path), "kind": kind, "bytes": size, "swapped": info.get("swapped", 0),
             "players_left": info.get("players_left", 0), "images": info.get("images", 0),
             "broken": info.get("broken", 0)}
