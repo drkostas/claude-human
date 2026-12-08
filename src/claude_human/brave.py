@@ -12,6 +12,10 @@ window. Chromium browsers that AppleScript can drive work (Brave is the default;
 - The window's yabai id is taken when it is made (the one yabai lists afterwards and not before), so
   a window manager can move it at once. Matching windows by their position cannot tell apart windows
   the browser opens at one size and place.
+- `profile` opens the window in one of the browser's profiles (`profiles` lists them), so two accounts
+  of one site can each stay signed in, one per profile. The window is made by starting the browser
+  with `--profile-directory`, which a Chromium browser that is already running hands to itself, and it
+  is found the same way as any new window. A kept window is reused only by a run in the same profile.
 - `list_tabs` asks each window for its tab ids, addresses and titles in three calls. Asking tab by tab
   takes about a minute for a thousand tabs; this takes under a second.
 """
@@ -167,14 +171,53 @@ def _refuse_if_blocked(blocker=None) -> None:
                       f"claude-human consent list)")
 
 
+def profiles(root: Path | str | None = None) -> dict[str, str] | None:
+    """The browser's profiles as {folder: the name it shows}, read from its `Local State` file, or None
+    when that file cannot be read. The folder ("Default", "Profile 1") is what `profile` takes."""
+    try:
+        state = json.loads((Path(PROFILES_ROOT if root is None else root).expanduser() / "Local State").read_text())
+        cache = state["profile"]["info_cache"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    return {str(k): str((v or {}).get("name") or k) for k, v in cache.items()} if isinstance(cache, dict) else None
+
+
+def check_profile(profile: str, *, create: bool = False, known: Mapping[str, str] | None = None,
+                  root: Path | str | None = None) -> None:
+    """Refuse a profile folder name that is not a plain name, and one the browser does not have unless
+    `create`. A Chromium browser started with a folder it lacks makes a new, empty profile there, so a
+    misspelt name would open a window signed in to nothing rather than fail. When the profiles cannot be
+    read, only the name is checked."""
+    if not profile or profile != profile.strip() or "/" in profile or "\\" in profile or profile in (".", "..") \
+            or any(ord(ch) < 32 for ch in profile):
+        raise ValueError(f"{profile!r} is not a profile folder name (such as Default or Profile 1)")
+    have = profiles(root) if known is None else known
+    if have is not None and profile not in have and not create:
+        listed = ", ".join(f"{k} ({v})" for k, v in sorted(have.items())) or "none"
+        raise ValueError(f"the browser has no profile {profile!r}. Its profiles are {listed}. Pass create "
+                         f"(--new-profile) to make a new, empty one")
+
+
+def _open_in_profile(app: str, profile: str, env: Mapping[str, str] | None = None) -> None:
+    """Ask the browser for a new window in `profile`. Started again with --profile-directory, a running
+    Chromium browser opens the window itself and the second start exits, so no second browser runs."""
+    subprocess.run(["open", "-na", app, "--args", f"--profile-directory={profile}", "--new-window", "about:blank"],
+                   capture_output=True, text=True, timeout=max(1.0, _left(15)),
+                   env=dict(env) if env is not None else None, check=True)
+
+
 def new_window(app: str = APP, *, ids=None, yids=None, make=None, wait: float = 10.0,
-               step: float = 0.2, env: Mapping[str, str] | None = None) -> tuple[str | None, int | None]:
+               step: float = 0.2, env: Mapping[str, str] | None = None,
+               profile: str | None = None) -> tuple[str | None, int | None]:
     """Make a new browser window: (its id, its yabai id or None). The new window is the one listed
     after and not before; two new yabai windows at once are not told apart, so no yabai id is guessed.
-    `ids`, `yids` and `make` stand in for the browser and yabai in a test."""
+    With `profile` the window is that profile's (see `_open_in_profile`); without it the browser picks,
+    which is the profile used last. `ids`, `yids` and `make` stand in for the browser and yabai in a test."""
     ids = ids or (lambda: window_ids(app, env=env))
     yids = yids or (lambda: yabai_ids(app, env=env))
-    make = make or (lambda: osa(f'tell application "{app}" to make new window', env=env))
+    if make is None:
+        make = ((lambda: _open_in_profile(app, profile, env)) if profile else
+                (lambda: osa(f'tell application "{app}" to make new window', env=env)))
     before, ybefore = ids(), yids()
     make()
     wid = None
@@ -502,14 +545,19 @@ def default_key(*, env: Mapping[str, str] | None = None) -> str | None:
     return name if name and all(ch.isalnum() or ch in "-_." for ch in name) else None
 
 
-def kept(key: str, *, state: Path = STATE, open_ids: set[str] | None = None, app: str = APP) -> dict | None:
+def kept(key: str, *, state: Path = STATE, open_ids: set[str] | None = None, app: str = APP,
+         profile: str | None = None) -> dict | None:
     """The window `key` kept last time, while the browser still has it: {"window", "yabai"} or None.
     A record whose window the browser no longer lists is removed, so it never names a closed
-    window. When the window list cannot be read, the record stays."""
+    window. When the window list cannot be read, the record stays. A window kept in another profile
+    than `profile` is not given (its record stays), because its pages would carry the other profile's
+    sign-ins."""
     path = state / f"{key}.json"
     try:
         got = json.loads(path.read_text())
     except (OSError, ValueError):
+        return None
+    if got.get("profile") != profile:
         return None
     ids = _read_window_ids(app) if open_ids is None else open_ids
     if ids is None:
@@ -520,10 +568,10 @@ def kept(key: str, *, state: Path = STATE, open_ids: set[str] | None = None, app
     return None
 
 
-def keep(key: str, window: str, yabai: int | None, *, state: Path = STATE) -> None:
+def keep(key: str, window: str, yabai: int | None, *, state: Path = STATE, profile: str | None = None) -> None:
     state.mkdir(parents=True, exist_ok=True)
     tmp = state / f"{key}.json.tmp"
-    tmp.write_text(json.dumps({"window": window, "yabai": yabai}))
+    tmp.write_text(json.dumps({"window": window, "yabai": yabai, **({"profile": profile} if profile else {})}))
     os.replace(tmp, state / f"{key}.json")
 
 
@@ -748,7 +796,7 @@ def upload(window: str, selector: str, paths, *, app: str = APP, done: str | Non
 
 def run(url: str, code: str, *, wait_for: str = READY, timeout: float = 40, keep_open: bool = False,
         window: str | None = None, key: str | None = None, app: str = APP,
-        state: Path = STATE, blocker=None) -> dict:
+        state: Path = STATE, blocker=None, profile: str | None = None, new_profile: bool = False) -> dict:
     """Run `code` on `url` in a window of the browser. Returns {"result", "window", "yabai",
     "reused"}. The script may be async: it assigns its answer to window.__claude_r (a string); when it
     does not, the value of its last expression is the result. A window this opened is closed unless
@@ -774,7 +822,17 @@ def run(url: str, code: str, *, wait_for: str = READY, timeout: float = 40, keep
     stands in for `blocked_by` in a test.
 
     `timeout` holds for the whole run, opening the window included: every AppleScript call is cut to
-    the time left, and only closing the window may take up to CLOSE_GRACE seconds more."""
+    the time left, and only closing the window may take up to CLOSE_GRACE seconds more.
+
+    `profile` (a folder name from `profiles`) opens the window in that profile, and a kept window is
+    reused only by a run in the same profile. A profile the browser does not have is refused with
+    ValueError unless `new_profile`, which makes it. It cannot be combined with `window`, whose
+    profile this cannot read."""
+    if profile is not None:
+        if window is not None:
+            raise ValueError("profile picks the profile of a window this run opens, and a window passed in "
+                             "already has its own; pass one or the other")
+        check_profile(profile, create=new_profile)
     if RESULT in (wait_for or ""):
         raise ValueError(f"wait_for is checked before the script runs, and only the script sets "
                          f"window.{RESULT}, so {wait_for!r} can never hold. Leave wait_for out (the "
@@ -783,7 +841,7 @@ def run(url: str, code: str, *, wait_for: str = READY, timeout: float = 40, keep
     global _deadline
     outer, _deadline = _deadline, time.monotonic() + timeout
     try:
-        return _run_within(url, code, wait_for, timeout, keep_open, window, key, app, state, blocker)
+        return _run_within(url, code, wait_for, timeout, keep_open, window, key, app, state, blocker, profile)
     finally:
         _deadline = outer
 
@@ -895,7 +953,7 @@ def _record_of(window: str, state: Path) -> Path | None:
     return None
 
 
-def _run_within(url, code, wait_for, timeout, keep_open, window, key, app, state, blocker) -> dict:
+def _run_within(url, code, wait_for, timeout, keep_open, window, key, app, state, blocker, profile=None) -> dict:
     """`run`'s body, under its deadline."""
     global _deadline
     owned, yid, reused = window is None, None, False
@@ -906,17 +964,17 @@ def _run_within(url, code, wait_for, timeout, keep_open, window, key, app, state
     ending = _record_of(window, state) if (given and not keep_open) else None
     ok = False
     if owned:
-        mine = kept(key, state=state, app=app) if (keep_open and key) else None
+        mine = kept(key, state=state, app=app, profile=profile) if (keep_open and key) else None
         if mine:
             window, yid, owned, reused = str(mine["window"]), mine.get("yabai"), False, True
         else:
-            window, yid = new_window(app)
+            window, yid = new_window(app, profile=profile)
             if window is None:
                 if time.monotonic() >= _deadline:
                     _ran_out(blocker, "a new browser window", timeout)
                 raise RuntimeError("could not identify the new browser window")
             if keep_open and key:
-                keep(key, window, yid, state=state)
+                keep(key, window, yid, state=state, profile=profile)
     try:
         if url != "-":
             before = address(window, app)
@@ -1747,12 +1805,14 @@ def has_login(site: str, *, profiles: Path = PROFILES) -> bool | None:
 
 
 #: the flags of `brave URL JS_FILE` that take a value
-RUN_VALUE_FLAGS = ("--wait-for", "--timeout", "--window", "--key", "--app")
+RUN_VALUE_FLAGS = ("--wait-for", "--timeout", "--window", "--key", "--app", "--profile")
 
 
 def main(argv: list[str]) -> int:
     """`brave URL JS_FILE [--wait-for EXPR] [--timeout S] [--keep-open] [--window ID] [--key KEY]
-    [--app NAME]`: the result on stdout; with --keep-open, "WINDOW <id>[ YABAI <id>]" on stderr.
+    [--app NAME] [--profile FOLDER [--new-profile]]`: the result on stdout; with --keep-open,
+    "WINDOW <id>[ YABAI <id>]" on stderr. --profile opens the window in that profile of the browser.
+    `brave profiles [--app-root DIR]`: the browser's profiles, one "FOLDER<TAB>NAME" per line.
     `brave --tab-url PART JS_FILE [--timeout S] [--app NAME]`: run the script in the one open tab
     whose address contains PART, on the page it holds, with nothing loaded or brought forward
     (`run_in_tab`); the result on stdout, "TAB <id> WINDOW <id>" on stderr, exit 2 when no tab or
@@ -1773,6 +1833,15 @@ def main(argv: list[str]) -> int:
     a = list(argv)
     if a[:1] == ["upload"]:
         return _upload_main(a[1:])
+    if a[:1] == ["profiles"]:
+        root = a[a.index("--app-root") + 1] if "--app-root" in a[:-1] else PROFILES_ROOT
+        found = profiles(root)
+        if found is None:
+            print(f"could not read the profiles under {root}", file=sys.stderr)
+            return 2
+        for folder, name in sorted(found.items()):
+            print(f"{folder}{SEP}{name}")
+        return 0
     if a[:1] == ["save"]:
         return _save_main(a[1:])
     if a[:1] == ["has-login"]:
@@ -1791,7 +1860,7 @@ def main(argv: list[str]) -> int:
         if a[i] in RUN_VALUE_FLAGS and i + 1 < len(a):
             opts[a[i]] = a[i + 1]
             i += 2
-        elif a[i] == "--keep-open":
+        elif a[i] in ("--keep-open", "--new-profile"):
             opts[a[i]] = True
             i += 1
         else:
@@ -1811,7 +1880,8 @@ def main(argv: list[str]) -> int:
     try:
         out = run(a[0], Path(a[1]).read_text(), wait_for=opt("--wait-for", READY),
                   timeout=float(opt("--timeout", 40)), keep_open=keep_open, window=opt("--window"),
-                  key=key, app=opt("--app", APP))
+                  key=key, app=opt("--app", APP), profile=opt("--profile"),
+                  new_profile=bool(opts.get("--new-profile")))
     except ValueError as e:
         print(str(e), file=sys.stderr)
         return 2

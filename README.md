@@ -194,6 +194,17 @@ only while the call runs, and only for scripts this tool runs, so the page's own
 browser does not know (a window manager's id, or a window that has closed) is refused at once with that
 reason. It used to wait out the whole timeout and then name the page's condition.
 
+`--profile FOLDER` opens the window in one of the browser's profiles, so two accounts of one site can each
+stay signed in, one per profile. `claude-human brave profiles` lists them as folder and name ("Default",
+"Profile 1"). A folder the browser does not have is refused, because a Chromium browser given a new folder
+makes an empty profile there and the page would be signed in to nothing. Add `--new-profile` to make one
+on purpose. A `--keep-open` window is reused only by a run in the same profile.
+
+```bash
+claude-human brave profiles                                            # Default<TAB>Person
+claude-human brave https://example.org/ read.js --profile "Profile 1"  # in that profile's window
+```
+
 ## A saved login, and a tap on a phone
 
 ```bash

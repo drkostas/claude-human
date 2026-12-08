@@ -1405,3 +1405,128 @@ def test_run_read_only_checks_the_page_puts_both_guards_and_reports_a_refusal(mo
                         if code == "location.href" else "")
     with pytest.raises(brave.Refused, match="payment page"):
         brave.run_read_only("7", "41", "document.title")
+
+
+# --- a window in one of the browser's profiles, so two accounts of one site can each stay signed in ---
+
+def _local_state(root, cache):
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "Local State").write_text(json.dumps({"profile": {"info_cache": cache}}))
+    return root
+
+
+def test_profiles_are_read_from_the_browsers_local_state(tmp_path):
+    root = _local_state(tmp_path / "b", {"Default": {"name": "Person"}, "Profile 1": {"name": "Second"}})
+    assert brave.profiles(root) == {"Default": "Person", "Profile 1": "Second"}
+    assert brave.profiles(tmp_path / "missing") is None
+    (tmp_path / "bad").mkdir()
+    (tmp_path / "bad" / "Local State").write_text("{not json")
+    assert brave.profiles(tmp_path / "bad") is None
+
+
+def test_a_profile_name_that_is_not_a_plain_folder_name_is_refused():
+    for bad in ("", " Default", "../x", "a/b", "a\\b", "..", "x\n"):
+        with pytest.raises(ValueError, match="not a profile folder name"):
+            brave.check_profile(bad, known={"Default": "Person"})
+
+
+def test_a_profile_the_browser_lacks_is_refused_unless_asked_to_make_it():
+    # a Chromium browser started with a folder it lacks makes a new, empty profile, so a misspelt name
+    # would open a window signed in to nothing
+    known = {"Default": "Person", "Profile 1": "Second"}
+    with pytest.raises(ValueError, match=r"no profile 'Profile 2'.*Default \(Person\).*new-profile"):
+        brave.check_profile("Profile 2", known=known)
+    brave.check_profile("Profile 1", known=known)
+    brave.check_profile("Profile 2", known=known, create=True)
+
+
+def test_when_the_profiles_cannot_be_read_only_the_name_is_checked(tmp_path):
+    brave.check_profile("Profile 9", root=tmp_path / "missing")
+    with pytest.raises(ValueError):
+        brave.check_profile("../x", root=tmp_path / "missing")
+
+
+def test_a_window_in_a_profile_is_made_by_starting_the_browser_with_that_profile(monkeypatch):
+    ran = []
+
+    def fake_run(args, **k):
+        ran.append(args)
+        ids.add("500")
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    ids = {"100"}
+    monkeypatch.setattr(brave.subprocess, "run", fake_run)
+    monkeypatch.setattr(brave, "osa", lambda *a, **k: pytest.fail("AppleScript's make new window takes no profile"))
+    got = brave.new_window(ids=lambda: set(ids), yids=lambda: None, profile="Profile 1", step=0.01)
+    assert got == ("500", None)
+    assert ran == [["open", "-na", brave.APP, "--args", "--profile-directory=Profile 1", "--new-window",
+                    "about:blank"]]
+
+
+def test_without_a_profile_the_window_is_made_as_before(monkeypatch):
+    made = []
+    ids = {"100"}
+
+    def osa(script, *a, **k):
+        made.append(script)
+        ids.add("600")
+        return (0, "")
+    monkeypatch.setattr(brave, "osa", osa)
+    monkeypatch.setattr(brave.subprocess, "run", lambda *a, **k: pytest.fail("no profile, no second start"))
+    assert brave.new_window(ids=lambda: set(ids), yids=lambda: None, step=0.01) == ("600", None)
+    assert made == [f'tell application "{brave.APP}" to make new window']
+
+
+def test_a_kept_window_is_given_only_to_a_run_in_the_same_profile(tmp_path):
+    brave.keep("claude-a", "200", None, state=tmp_path, profile="Profile 1")
+    assert json.loads((tmp_path / "claude-a.json").read_text()) == {"window": "200", "yabai": None,
+                                                                    "profile": "Profile 1"}
+    assert brave.kept("claude-a", state=tmp_path, open_ids={"200"}, profile="Profile 1")["window"] == "200"
+    assert brave.kept("claude-a", state=tmp_path, open_ids={"200"}) is None
+    assert brave.kept("claude-a", state=tmp_path, open_ids={"200"}, profile="Default") is None
+    assert (tmp_path / "claude-a.json").exists(), "a window kept in another profile is left for its own caller"
+    brave.keep("claude-b", "300", 7, state=tmp_path)
+    assert json.loads((tmp_path / "claude-b.json").read_text()) == {"window": "300", "yabai": 7}, \
+        "a record without a profile is written as before"
+    assert brave.kept("claude-b", state=tmp_path, open_ids={"300"}, profile="Profile 1") is None
+
+
+def test_run_opens_its_window_in_the_profile_and_keeps_it_for_that_profile(monkeypatch, tmp_path):
+    tab = FakeTab("about:blank", {"https://app.example.org/": "done"})
+    _one_window(monkeypatch, tab)
+    monkeypatch.setattr(brave, "profiles", lambda root=None: {"Default": "Person", "Profile 1": "Second"})
+    asked = []
+    monkeypatch.setattr(brave, "new_window", lambda app=brave.APP, profile=None, **k: asked.append(profile) or ("7", None))
+    out = brave.run("https://app.example.org/", "1", keep_open=True, key="claude-a", state=tmp_path,
+                    profile="Profile 1")
+    assert out["result"] == "done" and asked == ["Profile 1"]
+    assert json.loads((tmp_path / "claude-a.json").read_text())["profile"] == "Profile 1"
+    again = brave.run("https://app.example.org/", "1", keep_open=True, key="claude-a", state=tmp_path,
+                      profile="Profile 1")
+    assert again["reused"] and asked == ["Profile 1"], "the same profile's next run reuses its window"
+
+
+def test_run_refuses_a_missing_profile_and_a_profile_with_a_window_before_opening_anything(monkeypatch, tmp_path):
+    monkeypatch.setattr(brave, "profiles", lambda root=None: {"Default": "Person"})
+    monkeypatch.setattr(brave, "new_window", lambda *a, **k: pytest.fail("nothing is opened"))
+    monkeypatch.setattr(brave, "blocked_by", lambda: None)
+    with pytest.raises(ValueError, match="no profile 'Profile 1'"):
+        brave.run("https://app.example.org/", "1", profile="Profile 1", state=tmp_path)
+    with pytest.raises(ValueError, match="pass one or the other"):
+        brave.run("https://app.example.org/", "1", profile="Default", window="7", state=tmp_path)
+
+
+def test_the_cli_lists_profiles_and_passes_a_profile_to_run(monkeypatch, tmp_path, capsys):
+    root = _local_state(tmp_path / "b", {"Default": {"name": "Person"}, "Profile 1": {"name": "Second"}})
+    assert brave.main(["profiles", "--app-root", str(root)]) == 0
+    assert capsys.readouterr().out.splitlines() == ["Default\tPerson", "Profile 1\tSecond"]
+    assert brave.main(["profiles", "--app-root", str(tmp_path / "missing")]) == 2
+    seen = {}
+    monkeypatch.setattr(brave, "run", lambda url, code, **k: seen.update(k) or {"result": "ok", "window": "7",
+                                                                               "yabai": None})
+    js = tmp_path / "a.js"
+    js.write_text("1")
+    assert brave.main(["https://app.example.org/", str(js), "--profile", "Profile 2", "--new-profile"]) == 0
+    assert seen["profile"] == "Profile 2" and seen["new_profile"] is True
+    assert brave.main(["https://app.example.org/", str(js)]) == 0
+    assert seen["profile"] is None and seen["new_profile"] is False
