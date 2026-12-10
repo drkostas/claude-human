@@ -96,6 +96,10 @@ def test_a_question_about_the_writers_own_act_is_not_an_ask():
                  "Run the migration now, then the checks?",
                  "Install the update on the second machine?"):
         assert by_hand(text) is None, text
+    # a touch only the reader can do stays an ask when it is put as a question
+    for text in ("Tap Allow?", "Press Decline on the phone?", "Long press the left button?", "Swipe up to unlock?",
+                 "Click Save?", "Double-tap the card?"):
+        assert by_hand(text) is not None, text
     # asking the reader outright still counts, as does a statement that begins the same way
     assert by_hand("Can you open the settings page?") is not None
     assert by_hand("Open the lid, then double-tap the button") is not None

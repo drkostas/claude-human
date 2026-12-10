@@ -21,7 +21,8 @@ date").
 Two more kinds of sentence pass. A sentence that starts with the verb and goes on with a finite verb
 describes a control instead of instructing the reader ("Long press turns everything off", "Tap does
 nothing here"). And a sentence that starts with the verb and ends in a question mark is a question the
-writer asks about its own act ("Open a pull request for the fix?"). Asking the reader outright still
+writer asks about its own act ("Open a pull request for the fix?"), unless the verb is a touch on a device (tap, press,
+click, swipe, hold), which only the reader can do, so "Tap Allow?" is still refused. Asking the reader outright still
 counts, in a question as in a statement ("Can you open the page?").
 
 ``hand_ask`` also gives the verb that made the sentence an instruction. A refusal that names it tells
@@ -38,7 +39,7 @@ from dataclasses import dataclass
 HAND_VERBS = ("open", "sign in", "sign into", "log in", "log into", "install", "plug", "unplug", "go to",
               "click", "press", "tap", "type", "enter your", "paste", "restart", "reboot", "unlock", "run",
               # gestures on a touch screen
-              "pinch", "spread your fingers", "swipe", "scroll", "drag", "long-press", "long press")
+              "pinch", "spread your fingers", "swipe", "scroll", "drag", "long-press", "long press", "double-tap", "double tap")
 #: a place set off by a comma before an instruction ("In the app on your phone, open ...")
 _PLACE = r"(?:(?:in|on|at|from|inside|within)\s+[^,.!?\n]{1,80},\s*)?"
 #: words that may come before the verb at the start of an instruction
@@ -52,6 +53,9 @@ _FINITE = re.compile(
     r"\s*(?:is|are|was|were|does|did|has|had|will|would|can|could|should|may|might|must|"
     r"turns|makes|opens|closes|starts|stops|sends|shows|switches|toggles|dims|brightens|plays|pauses|"
     r"means|gives|lets|takes|goes|works|triggers|sets|runs|moves|changes)\b", re.I)
+#: verbs for an act only the reader can do on a device, so a question built on one still asks the reader to do it
+_TOUCH = frozenset({"tap", "press", "click", "swipe", "hold", "long press", "long-press", "double-tap", "double tap",
+                    "pinch", "drag", "scroll", "spread your fingers"})
 _QUOTED = re.compile(r"\"[^\"]*\"|“[^”]*”|`[^`]*`")
 _SENTENCES = re.compile(r"(?<=[.!?])\s+|\n+")
 
@@ -98,9 +102,11 @@ def hand_ask(text: str | None, verbs: tuple[str, ...] = HAND_VERBS) -> HandAsk |
         end = gap.start() if gap else len(plain)
         sentence = plain[at:end]
         found = pattern.search(sentence)
-        if found and found.group("start") is not None and (
-                sentence.rstrip().endswith("?") or _FINITE.match(sentence, found.end())):
-            found = None   # a question about the writer's own act, or a description of a control
+        if found and found.group("start") is not None:
+            said = " ".join(found.group("verb").lower().split())
+            asks_leave = sentence.rstrip().endswith("?") and said not in _TOUCH
+            if asks_leave or _FINITE.match(sentence, found.end()):
+                found = None   # a question about the writer's own act, or a description of a control
         if found and end > at:
             return HandAsk(sentence=(text or "")[starts[at]:ends[end - 1]].strip(),
                            verb=" ".join(found.group("verb").split()))
