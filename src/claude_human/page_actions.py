@@ -16,8 +16,10 @@ expected.
     ]
     page_actions.run_actions("forms.example.org/apply", steps)
 
-A value is carried into the script as JSON and never as part of its code. A password input is still
-guarded by `run_steps` (the tab rules of `brave.run_in_tab` apply to every step).
+A value is carried into the script as JSON and never as part of its code. A password input and a card
+field (autocomplete cc-number, cc-csc, cc-exp and the other cc- names) are refused by `fill` and
+`press_enter` themselves, before any value is read or written, and the step answers "refused", which
+`run_actions` treats as a failure. `run_steps` also guards the tab (the rules of `brave.run_in_tab`).
 
 `fill` writes through the browser's own value setter for an input, a textarea or a select, and then
 sends the events a framework listens for. Assigning `element.value` alone leaves a controlled input
@@ -66,6 +68,18 @@ class ActionFailed(RuntimeError):
     def __init__(self, message, *, index, name, answered, wanted, done):
         super().__init__(message)
         self.index, self.name, self.answered, self.wanted, self.done = index, name, answered, wanted, done
+
+
+#: the word a step answers when it will not write into a password or payment field
+REFUSED = "refused"
+
+#: script text that stops a write into the element `e` when it is a password input or a card field
+#: (autocomplete cc-number, cc-csc, cc-exp and the other cc- names). It runs before any value is
+#: read or written, so the value never reaches the page.
+SENSITIVE_JS = (
+    "var ty=String(e.getAttribute('type')||'').toLowerCase(),"
+    "ac=String(e.getAttribute('autocomplete')||'').toLowerCase();"
+    "if(ty==='password'||/(^|\\s)cc-/.test(ac))return 'refused';")
 
 
 def _step(script: str, name: str | None, timeout: float | None, **kw) -> Action:
@@ -119,7 +133,7 @@ def fill(selector: str, value: str, *, name: str | None = None, timeout: float |
             "var e=all.find(function(x){var r=x.getBoundingClientRect();return r.width>0&&r.height>0})||all[0];"
             % json.dumps(selector)) if visible_only else f"var e=document.querySelector({json.dumps(selector)});"
     script = (
-        "(function(){" + pick + f"if(!e)return {json.dumps(MISSING)};var v={json.dumps(str(value))};"
+        "(function(){" + pick + f"if(!e)return {json.dumps(MISSING)};" + SENSITIVE_JS + f"var v={json.dumps(str(value))};"
         + ("if(String(e.value||'').length>0)return 'kept';" if empty_only else "")
         + "e.focus();var proto=e.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:"
           "e.tagName==='SELECT'?HTMLSelectElement.prototype:HTMLInputElement.prototype;"
@@ -170,7 +184,7 @@ def press_enter(selector: str, value: str | None = None, *, name: str | None = N
     `value` in it through the native setter when one is given. Answers "entered"."""
     put = ""
     if value is not None:
-        put = ("var proto=e.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;"
+        put = (SENSITIVE_JS + "var proto=e.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;"
                f"Object.getOwnPropertyDescriptor(proto,'value').set.call(e,{json.dumps(str(value))});"
                "e.dispatchEvent(new Event('input',{bubbles:true}));")
     body = (put + "e.focus();['keydown','keypress','keyup'].forEach(function(t){"

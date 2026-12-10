@@ -41,6 +41,11 @@ const things = {
   '#country': [el(HTMLSelectElement, 'SELECT', {id: 'country'})],
   '#full': [el(HTMLInputElement, 'INPUT', {id: 'full'})],
   '.twice': [el(HTMLInputElement, 'INPUT', {id: 'hidden', shown: false}), el(HTMLInputElement, 'INPUT', {id: 'seen'})],
+  '#pw': [el(HTMLInputElement, 'INPUT', {id: 'pw', attrs: {type: 'Password'}})],
+  '#cc': [el(HTMLInputElement, 'INPUT', {id: 'cc', attrs: {autocomplete: 'cc-number'}})],
+  '#csc': [el(HTMLInputElement, 'INPUT', {id: 'csc', attrs: {autocomplete: 'section-x cc-csc'}})],
+  '#exp': [el(HTMLInputElement, 'INPUT', {id: 'exp', attrs: {autocomplete: 'cc-exp'}})],
+  '#near': [el(HTMLInputElement, 'INPUT', {id: 'near', attrs: {type: 'text', autocomplete: 'username'}})],
   '#box': [el(HTMLInputElement, 'INPUT', {id: 'box'})],
   '#ticked': [el(HTMLInputElement, 'INPUT', {id: 'ticked', checked: true})],
   '#title': [el(HTMLInputElement, 'DIV', {id: 'title', textContent: '  Hello  '})],
@@ -95,6 +100,27 @@ def test_fill_options_send_a_real_input_event_keyup_and_blur():
     got = run_js(pa.fill("#name", "abc", insert_text=True, keyup=True, blur=True)["script"])
     assert "ev:input:insertText" in got["log"]
     assert got["log"][-3:] == ["ev:keyup", "ev:blur", "blur"]
+
+
+SECRET = "-".join(["value", "for", "refusal", "check"])
+
+
+@needs_node
+def test_fill_refuses_a_password_and_each_card_field_before_writing_anything():
+    for sel in ("#pw", "#cc", "#csc", "#exp"):
+        for step in (pa.fill(sel, SECRET), pa.fill(sel, SECRET, insert_text=True, keyup=True, blur=True),
+                     pa.press_enter(sel, SECRET)):
+            got = run_js(step["script"])
+            assert got == {"out": "refused", "log": []}, (sel, got)
+            assert SECRET not in json.dumps(got)
+            assert not step.accepts(got["out"])
+
+
+@needs_node
+def test_an_ordinary_text_input_beside_them_is_still_filled():
+    got = run_js(pa.fill("#near", "ada")["script"])
+    assert got["out"] == "filled" and "input.set:ada" in got["log"]
+    assert run_js(pa.press_enter("#near", "ada")["script"])["out"] == "entered"
 
 
 @needs_node
