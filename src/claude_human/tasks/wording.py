@@ -21,7 +21,8 @@ date").
 Two more kinds of sentence pass. A sentence that starts with the verb and goes on with a finite verb
 describes a control instead of instructing the reader ("Long press turns everything off", "Tap does
 nothing here"). And a sentence that starts with the verb and ends in a question mark is a question the
-writer asks about its own act ("Open a pull request for the fix?"). Asking the reader outright still
+writer asks about its own act ("Open a pull request for the fix?"), unless the verb is a touch on a device (tap, press,
+click, swipe, hold), which only the reader can do, so "Tap Allow?" is still refused. Asking the reader outright still
 counts, in a question as in a statement ("Can you open the page?").
 
 ``hand_ask`` also gives the verb that made the sentence an instruction. A refusal that names it tells
@@ -38,7 +39,7 @@ from dataclasses import dataclass
 HAND_VERBS = ("open", "sign in", "sign into", "log in", "log into", "install", "plug", "unplug", "go to",
               "click", "press", "tap", "type", "enter your", "paste", "restart", "reboot", "unlock", "run",
               # gestures on a touch screen
-              "pinch", "spread your fingers", "swipe", "scroll", "drag", "long-press", "long press")
+              "pinch", "spread your fingers", "swipe", "scroll", "drag", "long-press", "long press", "double-tap", "double tap")
 #: a place set off by a comma before an instruction ("In the app on your phone, open ...")
 _PLACE = r"(?:(?:in|on|at|from|inside|within)\s+[^,.!?\n]{1,80},\s*)?"
 #: words that may come before the verb at the start of an instruction
@@ -52,6 +53,9 @@ _FINITE = re.compile(
     r"\s*(?:is|are|was|were|does|did|has|had|will|would|can|could|should|may|might|must|"
     r"turns|makes|opens|closes|starts|stops|sends|shows|switches|toggles|dims|brightens|plays|pauses|"
     r"means|gives|lets|takes|goes|works|triggers|sets|runs|moves|changes)\b", re.I)
+#: verbs for an act only the reader can do on a device, so a question built on one still asks the reader to do it
+_TOUCH = frozenset({"tap", "press", "click", "swipe", "hold", "long press", "long-press", "double-tap", "double tap",
+                    "pinch", "drag", "scroll", "spread your fingers"})
 _QUOTED = re.compile(r"\"[^\"]*\"|“[^”]*”|`[^`]*`")
 #: past-tense words that say what happened, which an instruction never does
 _RESULT = re.compile(r"\b(?:passed|failed|returned|showed|took|gave|ended|finished|completed|worked|printed|answered|"
@@ -101,8 +105,10 @@ def hand_ask(text: str | None, verbs: tuple[str, ...] = HAND_VERBS) -> HandAsk |
         end = gap.start() if gap else len(plain)
         found = pattern.search(plain[at:end])
         # a bare verb that ends in a question mark ("Open the PR?") is the asker offering its own next act, and a
-        # question to the reader about it is not an instruction. "Could you press Decline?" still is one.
-        if found and plain[at:end].rstrip().endswith("?") and not re.match(_ASKING, found.group(0).lstrip(), re.I):
+        # question to the reader about it is not an instruction. "Could you press Decline?" still is one, and so
+        # is a bare touch ("Press Decline?"), which only the reader can do
+        if (found and plain[at:end].rstrip().endswith("?") and not re.match(_ASKING, found.group(0).lstrip(), re.I)
+                and " ".join(found.group("verb").lower().split()) not in _TOUCH):
             found = None
         # a sentence that opens on a verb as a participle and then reports a result ("Run from this Mac against
         # staging, both test files passed 19 of 19") describes what the writer did and asks nothing. An imperative
