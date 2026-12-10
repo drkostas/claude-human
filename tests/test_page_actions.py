@@ -196,7 +196,7 @@ def test_run_steps_calls_accept_after_each_step_and_a_raise_stops_it(monkeypatch
         if i == 1:
             raise Boom
 
-    from tests.test_brave_steps import Clock, Page, TAB
+    from test_brave_steps import Clock, Page, TAB
     page = Page(answers={"one": "1", "two": "2", "three": "3"})
     clock = Clock()
     for name, val in (("find_tab", lambda *a, **k: dict(TAB)), ("js_in", page.js_in), ("osa", page.osa)):
