@@ -114,7 +114,9 @@ class Phone:
             here = m.group(1)
             parts = [p for p in self.ls(here) if p.rsplit("/", 1)[1].startswith(m.group(2))]
             joined = b"".join(self.files[p] for p in parts)
-            self.files[f"{here}/{m.group(5)}"] = joined[:-1] + b"?" if self.bad_merge and joined else joined
+            # the last byte flipped, as the corrupt push does, so the joined piece always differs
+            self.files[f"{here}/{m.group(5)}"] = (joined[:-1] + bytes([joined[-1] ^ 0xFF])
+                                                  if self.bad_merge and joined else joined)
             for p in [p for p in self.ls(here) if p.rsplit("/", 1)[1].startswith(m.group(6))]:
                 del self.files[p]
             return 0, "merged\n"
@@ -430,6 +432,18 @@ def test_parts_that_do_not_make_the_piece_are_removed_and_the_try_is_lost(apk):
     assert out["outcome"] == "failure" and "piece 1 of 3 did not arrive in 3 tries" in out["why"], out
     assert any("the parts joined on the phone did not make this piece" in s for s in said), said
     assert not [p for p in phone.files if "/part." in p or "/tmp." in p or p.endswith("/piece.0000")], sorted(phone.files)
+
+
+def test_a_bad_merge_changes_the_piece_whatever_its_last_byte_is(tmp_path):
+    # the first piece's last byte is "?", the byte a bad merge once wrote, so a fixed byte would leave the piece whole
+    data = bytearray(os.urandom(10 * 1024 + 123))
+    data[4095] = ord("?")
+    p = tmp_path / "app.apk"
+    p.write_bytes(bytes(data))
+    phone = Phone(max_push=1500, bad_merge=True)
+    out, said = run_install(phone, str(p), min_part=512, tries=3, first_extra=0)
+    assert out["outcome"] == "failure" and "piece 1 of 3 did not arrive in 3 tries" in out["why"], out
+    assert any("the parts joined on the phone did not make this piece" in s for s in said), said
 
 
 def test_a_piece_smaller_than_two_parts_is_never_split(apk):
