@@ -14,6 +14,9 @@ place. A prepare is therefore a recipe, a list of steps run before the person ar
                         makes a new window instead, so the url does not become a tab in the window
                         the person is using.
     wait <seconds>      panes animate, and a click 200ms early lands on the view that is leaving.
+                        The seconds are a ceiling: the step ends as soon as the app's window has
+                        looked the same on two looks 0.25 s apart, and runs the full time when the
+                        window cannot be looked at.
     search <text>       click the app's search field and type. This reaches an item in a long list
                         without depending on the scroll position. The field position is known for
                         System Settings (SEARCH_AT).
@@ -162,13 +165,17 @@ class Preparer:
     - ``all_windows`` lists the windows on every desktop. The default is yabai when it is on the
       PATH, and otherwise the on-screen list (then the place phase cannot see other desktops).
     - ``run`` is ``subprocess.run`` or a stand-in, and ``clock`` has ``time()`` and ``sleep()``.
+    - ``look`` answers what an app's window looks like now (equal bytes mean an equal picture, None
+      means it cannot be looked at). The default captures the window. ``wait`` uses it.
     - ``env`` is the environment of every command the default ``run`` and yabai start (None inherits).
     """
 
     def __init__(self, screen: Any = None, *, all_windows: Optional[Callable[[], list]] = None,
                  run: Optional[Callable[..., Any]] = None, clock: Any = None,
                  browser_timeout: float = BROWSER_TIMEOUT, search_at: Optional[dict] = None,
-                 env: Optional[Mapping[str, str]] = None):
+                 env: Optional[Mapping[str, str]] = None,
+                 look: Optional[Callable[[str], Optional[bytes]]] = None):
+        self.look = look
         self.screen = screen if screen is not None else default_screen()
         yabai = shutil.which("yabai") if env is None else shutil.which("yabai", path=env.get("PATH"))
         self.yabai = yabai
@@ -335,6 +342,41 @@ class Preparer:
                    or "refused")
             raise RuntimeError(f"{what}: {why}")
 
+    def _look(self, app: str) -> Optional[bytes]:
+        """What the app's window looks like now, as bytes that are equal when the picture is equal.
+
+        None when it cannot be looked at (no window on screen, locked screen, capture refused), and
+        then the caller cannot tell a still window from a blind look."""
+        if self.look is not None:
+            return self.look(app)
+        win = next((w for w in self.screen.windows() if w.get("app") == app and w.get("id")), None)
+        if win is None:
+            return None
+        from .. import screenshot
+        got = screenshot.frame(win["id"], max_width=320)
+        return None if got is None else got[0]
+
+    def settle_wait(self, app: str, ceiling: float, *, every: float = 0.25, looks: int = 2) -> float:
+        """Wait until the app's window has looked the same on ``looks`` looks in a row, or for
+        ``ceiling`` seconds, whichever is first. Returns the seconds it waited.
+
+        A fixed sleep spends its whole time on every run, including the runs where the window was
+        ready at once. A look that cannot be taken (None) never ends the wait early, because a
+        blind look and a still window read the same, so then the whole ceiling is spent as before."""
+        start = self.clock.time()
+        last, same = None, 0
+        while self.clock.time() - start < ceiling:
+            self.clock.sleep(min(every, ceiling - (self.clock.time() - start)))
+            now = self._look(app)
+            if now is None:
+                last, same = None, 0
+                continue
+            same = same + 1 if now == last else 0
+            last = now
+            if same >= looks - 1:
+                break
+        return self.clock.time() - start
+
     def step(self, app: str, verb: str, rest: str, settle: float) -> None:
         if verb == "activate":
             self.activate(app)
@@ -351,7 +393,7 @@ class Preparer:
                         check=False, timeout=15)
             self.clock.sleep(settle)
         elif verb == "wait":
-            self.clock.sleep(min(float(rest or 1), 10))
+            self.settle_wait(app, min(float(rest or 1), 10))
         elif verb == "type":
             self.activate(app)
             self.act({"type": "text", "text": rest}, "type")

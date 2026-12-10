@@ -211,3 +211,25 @@ def test_place_phase_skips_a_wait_that_only_input_steps_follow():
     mac, p = rig("Demo")
     out = p.run("Demo", ["open x-apple.foo", "wait 2.0", "activate"])
     assert "wait 2.0: ok" in out and p.clock.now - 1000.0 >= 2.0
+
+
+def test_wait_ends_when_the_window_stops_changing():
+    # frames change for the first looks (a pane animating) and then stay the same
+    frames = iter([b"a", b"b", b"c", b"c", b"c", b"c"])
+    p = Preparer(Mac("Demo"), all_windows=Mac("Demo").all_windows, run=lambda *a, **k: None,
+                 clock=Clock(), look=lambda app: next(frames, b"c"))
+    waited = p.settle_wait("Demo", 2.0)
+    assert 0.5 < waited < 2.0 and waited == pytest.approx(1.0)  # four looks, the last two equal
+
+
+def test_wait_spends_the_whole_ceiling_when_the_window_cannot_be_looked_at():
+    p = Preparer(Mac("Demo"), all_windows=Mac("Demo").all_windows, run=lambda *a, **k: None,
+                 clock=Clock(), look=lambda app: None)
+    assert p.settle_wait("Demo", 2.0) == pytest.approx(2.0)
+
+
+def test_wait_never_runs_past_the_ceiling_while_the_window_keeps_changing():
+    n = iter(range(1000))
+    p = Preparer(Mac("Demo"), all_windows=Mac("Demo").all_windows, run=lambda *a, **k: None,
+                 clock=Clock(), look=lambda app: str(next(n)).encode())
+    assert p.settle_wait("Demo", 1.5) == pytest.approx(1.5)
