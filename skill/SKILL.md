@@ -309,6 +309,7 @@ passwords, never in one of their windows. The script may be async and assigns it
   step, so begin the call with a `wait` for the text you expect on the page.
   The tool cannot tell which step is the act, so a flow that sends or confirms must mark that step
   `gate` (first call) and `irreversible` (second call) itself. An unmarked Confirm runs like any step.
+- Steps that fill a field, click a button by its words, pick an option, press Enter, tick a box or read text are built with `claude_human.page_actions` (`fill`, `click_text`, `pick_option`, `press_enter`, `check`, `read_text`, `wait`) and run with `page_actions.run_actions`, which stops at the first step whose page answer is not the one it needed ("missing", "no-option"). Use them rather than hand-writing the value-setter script, which a controlled input needs and a plain `.value =` does not satisfy.
 - `brave save URL OUT.pdf|OUT.mhtml` (`brave.save_page`) saves a page the person is signed in to. It
   swaps video players for the page's image, waits for every image and waits for the file to be
   written. A PDF needs the `pdf` extra.
