@@ -18,6 +18,12 @@ message that reports a refusal word for word passes. A sentence where someone el
 open a pull request?") passes too, and so does "open" used as an adjective ("Open items, each with its
 date").
 
+Two more kinds of sentence pass. A sentence that starts with the verb and goes on with a finite verb
+describes a control instead of instructing the reader ("Long press turns everything off", "Tap does
+nothing here"). And a sentence that starts with the verb and ends in a question mark is a question the
+writer asks about its own act ("Open a pull request for the fix?"). Asking the reader outright still
+counts, in a question as in a statement ("Can you open the page?").
+
 ``hand_ask`` also gives the verb that made the sentence an instruction. A refusal that names it tells
 the writer what to change. "Please press Decline" is refused for "press", while "Decline is the right
 answer" passes, so a refusal that only quoted the sentence left the writer to guess whether the
@@ -41,6 +47,11 @@ _LEAD = r"(?:(?:please|then|now|first|next|and|also|just)\s+|(?:\d+[.)]|[-*•])
 _ASKING = r"(?:you\s+(?:need|have)\s+to|you\s+(?:should|must|can)|can\s+you|could\s+you|would\s+you|please)\s+"
 #: nouns that make "open" an adjective, so "Open items, each with its date" names a list and asks nothing
 _OPEN_ADJECTIVE = r"open\s+(?:items?|questions?|tasks?|issues?|problems?|points?|tickets?|bugs?|threads?|work|prs?|pull\s+requests?)\b"
+#: words that make the verb before them a noun in a description of a control ("Long press turns ...", "Tap is ...")
+_FINITE = re.compile(
+    r"\s*(?:is|are|was|were|does|did|has|had|will|would|can|could|should|may|might|must|"
+    r"turns|makes|opens|closes|starts|stops|sends|shows|switches|toggles|dims|brightens|plays|pauses|"
+    r"means|gives|lets|takes|goes|works|triggers|sets|runs|moves|changes)\b", re.I)
 _QUOTED = re.compile(r"\"[^\"]*\"|“[^”]*”|`[^`]*`")
 _SENTENCES = re.compile(r"(?<=[.!?])\s+|\n+")
 
@@ -56,7 +67,7 @@ class HandAsk:
 def _pattern(verbs: tuple[str, ...]) -> re.Pattern:
     words = "|".join(sorted((re.escape(v).replace(r"\ ", r"\s+") for v in verbs), key=len, reverse=True))
     verb = rf"(?!{_OPEN_ADJECTIVE})(?:{words})\b"
-    return re.compile(rf"(?:^\s*{_PLACE}{_LEAD}|\b{_ASKING})(?P<verb>{verb})", re.I)
+    return re.compile(rf"(?:(?P<start>^\s*{_PLACE}{_LEAD})|\b{_ASKING})(?P<verb>{verb})", re.I)
 
 
 def _unquoted(text: str) -> tuple[str, list[int], list[int]]:
@@ -85,7 +96,11 @@ def hand_ask(text: str | None, verbs: tuple[str, ...] = HAND_VERBS) -> HandAsk |
     at = 0
     for gap in [*_SENTENCES.finditer(plain), None]:
         end = gap.start() if gap else len(plain)
-        found = pattern.search(plain[at:end])
+        sentence = plain[at:end]
+        found = pattern.search(sentence)
+        if found and found.group("start") is not None and (
+                sentence.rstrip().endswith("?") or _FINITE.match(sentence, found.end())):
+            found = None   # a question about the writer's own act, or a description of a control
         if found and end > at:
             return HandAsk(sentence=(text or "")[starts[at]:ends[end - 1]].strip(),
                            verb=" ".join(found.group("verb").split()))

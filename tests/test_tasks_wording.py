@@ -89,3 +89,26 @@ def test_the_verb_is_given_as_written_with_single_spaces():
 def test_a_quotation_at_the_start_of_the_sentence_found_is_kept():
     said = 'The tool said "done". "Allow" then tap it.'
     assert by_hand(said) == '"Allow" then tap it.'
+
+
+def test_a_question_about_the_writers_own_act_is_not_an_ask():
+    for text in ("Open a pull request for the confidence fix?",
+                 "Run the migration now, then the checks?",
+                 "Install the update on the second machine?"):
+        assert by_hand(text) is None, text
+    # asking the reader outright still counts, as does a statement that begins the same way
+    assert by_hand("Can you open the settings page?") is not None
+    assert by_hand("Open the lid, then double-tap the button") is not None
+    assert by_hand("Open a pull request for the fix.") is not None
+    assert hand_ask("Open the page. Is that fine?").verb == "Open"
+
+
+def test_a_description_of_a_control_is_not_an_ask():
+    for text in ("Long press turns everything off.",
+                 "Press is not needed here.",
+                 "Tap does nothing while the lock is on.",
+                 "Which setting? Long press turns the lights on, and a double tap dims them."):
+        assert by_hand(text) is None, text
+    # the same verbs followed by what to act on stay instructions
+    assert by_hand("Long press the left button.") is not None
+    assert by_hand("Press Decline.") is not None
