@@ -1558,7 +1558,7 @@ def _wait_for(w: str, tab: str, app: str, cond: str, blocker) -> None:
 
 
 def run_steps(part: str, steps, *, timeout: float = 120, step_timeout: float = 20, app: str = APP,
-              blocker=None) -> dict:
+              blocker=None, accept=None) -> dict:
     """Run a list of steps in the one open tab whose address contains `part`, on the page it holds,
     with nothing loaded and no window or tab brought forward (as `run_in_tab`). Each step is a
     dictionary with one of
@@ -1591,7 +1591,13 @@ def run_steps(part: str, steps, *, timeout: float = 120, step_timeout: float = 2
     "page", "window", "tab", "url"}. The first step that does not finish raises StepTimeout (a
     TimeoutError that says which step and what it waited for, and holds what finished). Refused and
     ValueError (a script that does not parse) say the step as well, as `index`, with what finished
-    as `done`. A prompt that holds Apple Events raises Blocked, as in `run`."""
+    as `done`. A prompt that holds Apple Events raises Blocked, as in `run`.
+
+    `accept`, when given, is called as `accept(index, step, result, done)` after each step that ran,
+    before the next one starts, and may raise to stop the call there (the guard is still switched off).
+    `claude_human.page_actions.run_actions` uses it to stop at a step whose answer is not the one it
+    needed."""
+    given = list(steps) if isinstance(steps, (list, tuple)) else steps
     steps = _check_steps(steps)
     _refuse_if_blocked(blocker)
     global _deadline
@@ -1648,6 +1654,8 @@ def run_steps(part: str, steps, *, timeout: float = 120, step_timeout: float = 2
                         + (", the time of the whole call" if ceiling else "") + f" ({e})")
                 raise StepTimeout(said, index=i, name=name, waiting_for=what, done=list(done),
                                   page=_snapshot(w, tab, app)) from e
+            if accept is not None:
+                accept(i, given[i], result, list(done))
             done.append({"index": i, "name": name, "kind": kind, "result": result})
         return {"results": done, "stopped": None, "gate": None, "page": None, "window": w, "tab": tab,
                 "url": url}
