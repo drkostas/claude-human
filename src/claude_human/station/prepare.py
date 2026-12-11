@@ -343,20 +343,20 @@ class Preparer:
             raise RuntimeError(f"{what}: {why}")
 
     def _look(self, app: str) -> Optional[bytes]:
-        """What the app's window looks like now, as bytes that are equal when the picture is equal.
+        """Where the app's windows are now, as bytes that are equal when the layout is equal.
 
-        None when it cannot be looked at (no window on screen, locked screen, capture refused), and
-        then the caller cannot tell a still window from a blind look."""
+        A listing of the windows costs about 0.05 s. A picture of the window costs about 0.45 s on
+        this kind of Mac (a helper process is started for each one), which is as long as the sleep
+        it was meant to shorten, so the layout is what is compared. None when the app has no window
+        on screen yet, and then the caller cannot tell a window that is not there from one that is
+        still."""
         if self.look is not None:
             return self.look(app)
-        win = next((w for w in self.screen.windows() if w.get("app") == app and w.get("id")), None)
-        if win is None:
-            return None
-        from .. import screenshot
-        got = screenshot.frame(win["id"], max_width=320)
-        return None if got is None else got[0]
+        wins = sorted((w["x"], w["y"], w["width"], w["height"])
+                      for w in self.screen.windows() if w.get("app") == app and w.get("id"))
+        return repr(wins).encode() if wins else None
 
-    def settle_wait(self, app: str, ceiling: float, *, every: float = 0.25, looks: int = 2) -> float:
+    def settle_wait(self, app: str, ceiling: float, *, every: float = 0.1, looks: int = 3) -> float:
         """Wait until the app's window has looked the same on ``looks`` looks in a row, or for
         ``ceiling`` seconds, whichever is first. Returns the seconds it waited.
 

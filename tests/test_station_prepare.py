@@ -219,7 +219,7 @@ def test_wait_ends_when_the_window_stops_changing():
     p = Preparer(Mac("Demo"), all_windows=Mac("Demo").all_windows, run=lambda *a, **k: None,
                  clock=Clock(), look=lambda app: next(frames, b"c"))
     waited = p.settle_wait("Demo", 2.0)
-    assert 0.5 < waited < 2.0 and waited == pytest.approx(1.0)  # four looks, the last two equal
+    assert waited == pytest.approx(0.5)  # five looks 0.1 s apart, the last three equal
 
 
 def test_wait_spends_the_whole_ceiling_when_the_window_cannot_be_looked_at():
