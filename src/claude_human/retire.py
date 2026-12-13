@@ -17,6 +17,8 @@ them and undo the retire later, even from another process.
   left (a launch agent's plist, a support folder) is held the same way, and one that root owns (a
   daemon's plist in /Library/LaunchDaemons, a privileged helper tool) with `root=True`, through
   `sudo -n /bin/mv`.
+- `block_run(name, app)`: the run permission taken from every program in the app (the files in its
+  `MacOS` folders), so a held copy does not start even when something still points at it.
 
 `retire(steps, host)` runs every step in order, each in its own `try`, so one failed step never
 stops the rest. An outcome is `success`, `already` (nothing to do) or `failure`.
@@ -40,6 +42,7 @@ from __future__ import annotations
 
 import os
 import signal
+import stat
 import subprocess
 import time
 from collections.abc import Callable, Iterable, Mapping
@@ -338,6 +341,46 @@ def hold_app(name: str, app: str | Path, hold: str | Path, label: str, *,
     return Step(name, do, state)
 
 
+def _programs(app: Path) -> list[Path]:
+    """Every file directly in a `MacOS` folder anywhere in an app bundle: the app's own program and
+    those of its helpers, login items and extensions. Links are left out, so nothing outside the
+    bundle is changed."""
+    return sorted(p for p in app.rglob("*") if p.parent.name == "MacOS" and p.is_file() and not p.is_symlink())
+
+
+def block_run(name: str, app: str | Path | Callable[[], str | Path | None]) -> Step:
+    """Take the run permission (every execute bit) from the programs of `app`, and read back. Its
+    undo gives each file the mode it had. `app` is a path, or a function that finds it when the
+    step runs, for a copy an earlier step has just held. A program already without the permission
+    is left as it is; when all are, the step is `already` and its undo would add the permission
+    for whoever can read the file."""
+    def find() -> Path | None:
+        found = app() if callable(app) else app
+        return None if found is None else Path(found)
+
+    def do(_host: Host, _now: datetime) -> dict:
+        root = find()
+        files = _programs(root) if root is not None and root.is_dir() else []
+        if not files:
+            return {"outcome": FAILURE, "why": f"no program found in {root}", "undo": None}
+        modes = {str(f): stat.S_IMODE(f.stat().st_mode) for f in files}
+        runnable = {f: m for f, m in modes.items() if m & 0o111}
+        if not runnable:
+            return {"outcome": ALREADY,
+                    "undo": {"modes": {f: m | ((m & 0o444) >> 2) for f, m in modes.items()}}}
+        for f, mode in runnable.items():
+            os.chmod(f, mode & ~0o111)
+        ok = all(not os.stat(f).st_mode & 0o111 for f in runnable)
+        return {"outcome": SUCCESS if ok else FAILURE, "undo": {"modes": runnable}}
+
+    def state(_host: Host):
+        root = find()
+        if root is None or not root.is_dir():
+            return None
+        return [str(f) for f in _programs(root) if f.stat().st_mode & 0o111]
+    return Step(name, do, state)
+
+
 # ------------------------------------------------------------------------------------ run and undo
 
 def retire(steps: Iterable[Step], host: Host | None = None, now: datetime | None = None) -> list[dict]:
@@ -417,6 +460,16 @@ def _undo_one(u: dict, host: Host) -> dict:
         else:
             os.rename(src, dst)
         return {"outcome": SUCCESS if dst.exists() else FAILURE}
+    if "modes" in u:
+        # before the app is moved back (undo_order is newest first), so the recorded paths hold
+        missing = [f for f in u["modes"] if not os.path.isfile(f)]
+        for f, mode in u["modes"].items():
+            if f not in missing:
+                os.chmod(f, mode)
+        if missing:
+            return {"outcome": FAILURE, "why": f"{missing[0]} is not there"}
+        ok = all(stat.S_IMODE(os.stat(f).st_mode) == mode for f, mode in u["modes"].items())
+        return {"outcome": SUCCESS if ok else FAILURE}
     if "enable" in u:
         domain, label = u["enable"].rsplit("/", 1)
         host.launchd(domain, "enable", u["enable"])

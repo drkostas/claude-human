@@ -375,3 +375,38 @@ def test_a_plain_file_is_held_like_an_app(tmp_path):
                         FakeMac().host(), NOW)[0]
     assert rec["outcome"] == "success" and not plist.exists() and "root" not in rec["undo"]
     assert retire.undo([rec], FakeMac().host())[0]["outcome"] == "success" and plist.exists()
+
+
+def test_block_run_takes_the_run_permission_and_the_undo_gives_it_back(tmp_path):
+    """Every program of the app and of its helpers loses the permission, other files keep their
+    mode, and undoing a whole retire restores the modes before it moves the app back."""
+    app = tmp_path / "Sync.app"
+    main = app / "Contents" / "MacOS" / "Sync"
+    helper = app / "Contents" / "Library" / "LoginItems" / "L.app" / "Contents" / "MacOS" / "L"
+    other = app / "Contents" / "Resources" / "tool"
+    for f, mode in ((main, 0o755), (helper, 0o700), (other, 0o755)):
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text("x")
+        f.chmod(mode)
+    mode = lambda f: stat.S_IMODE(f.stat().st_mode)
+    hold = tmp_path / "held"
+    steps = [retire.hold_app("app_held", app, hold, "sync"),
+             retire.block_run("run_blocked", lambda: (retire.held_copies(hold, "sync", app.name) or [None])[-1])]
+    records = json.loads(json.dumps(retire.retire(steps, retire.Host(), NOW)))
+    assert [r["outcome"] for r in records] == ["success", "success"]
+    held = retire.held_copies(hold, "sync", app.name)[-1]
+    assert mode(held / main.relative_to(app)) == 0o644
+    assert mode(held / helper.relative_to(app)) == 0o600
+    assert mode(held / other.relative_to(app)) == 0o755
+    assert retire.state(steps, retire.Host())["run_blocked"] == []
+    again = retire.retire(steps, retire.Host(), NOW)
+    assert [r["outcome"] for r in again] == ["already", "already"]
+
+    out = retire.undo(records, retire.Host())
+    assert [(r["step"], r["outcome"]) for r in out] == [("run_blocked", "success"), ("app_held", "success")]
+    assert (mode(main), mode(helper), mode(other)) == (0o755, 0o700, 0o755)
+
+
+def test_block_run_fails_when_no_program_is_found(tmp_path):
+    records = retire.retire([retire.block_run("run_blocked", tmp_path / "Gone.app")], retire.Host(), NOW)
+    assert records[0]["outcome"] == "failure" and records[0]["undo"] is None
