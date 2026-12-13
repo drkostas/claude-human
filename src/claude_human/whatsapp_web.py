@@ -36,6 +36,8 @@ import json
 import re
 import time
 
+from claude_human import page_actions
+
 #: the page
 URL = "https://web.whatsapp.com/"
 
@@ -112,8 +114,7 @@ var n=""" + json.dumps(number) + r""";
 var inp=phoneInput();
 if(!inp){var ins=document.querySelectorAll('input[type=text]');for(var i=0;i<ins.length;i++){if(vis(ins[i])){inp=ins[i];break;}}}
 if(!inp)return JSON.stringify({filled:false,next:false});
-var set=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;inp.focus();set.call(inp,n);
-inp.dispatchEvent(new Event('input',{bubbles:true}));inp.dispatchEvent(new Event('change',{bubbles:true}));
+inp.focus();""" + page_actions.write_js() + r"""(inp,n);
 var next=byWords(['Next']);if(next)next.click();
 return JSON.stringify({filled:true,next:!!next});
 })()"""

@@ -232,3 +232,11 @@ def test_run_steps_calls_accept_after_each_step_and_a_raise_stops_it(monkeypatch
     with pytest.raises(Boom):
         brave.run_steps("forms", [{"script": "one"}, {"script": "two"}, {"script": "three"}], accept=accept)
     assert seen == [(0, "1", 0), (1, "2", 1)]
+
+
+@needs_node
+def test_write_js_writes_an_element_found_by_other_means_and_sends_only_the_events_asked_for():
+    script = f"var e=document.querySelector('#name');{pa.write_js(change=False)}(e,'v1');'done'"
+    assert run_js(script)["log"] == ["input.set:v1", "ev:input"]
+    script = f"var e=document.querySelector('#name');{pa.write_js(input_event=False, change=False)}(e,'v2');'done'"
+    assert run_js(script)["log"] == ["input.set:v2"]
