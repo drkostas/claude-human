@@ -290,8 +290,9 @@ def _short(items: list[str]) -> list[str]:
 
 def checked_tap(serial: str, package: str, x: int, y: int, *, idle: float = 3.0, still: bool = True,
                 read: bool = True, wait: float = 10.0, settle: float = 1.0, out: str | None = None,
-                link: str | None = None, adb: str = ADB, env: Mapping[str, str] | None = None,
-                run: Runner | None = None, sleep=time.sleep, clock=time.monotonic) -> dict:
+                link: str | None = None, open_and_tap: bool = False, adb: str = ADB,
+                env: Mapping[str, str] | None = None, run: Runner | None = None, sleep=time.sleep,
+                clock=time.monotonic) -> dict:
     """Tap (x, y) in `package` on the device `serial` once every check holds, and read the screen back.
 
     {"outcome": "success" | "refused", "why", "focus_before", "focus_after", "appeared", "gone",
@@ -299,7 +300,14 @@ def checked_tap(serial: str, package: str, x: int, y: int, *, idle: float = 3.0,
     start, or a check that did not hold within `wait` seconds (its reason). An app without focus is
     started first (launch_how, with `link` as its last way), and `launched` says which way worked.
     The view tree is read before the tap and `settle` seconds after it, and the texts that appeared
-    and went are named."""
+    and went are named.
+
+    An app that had to be started is started and NOT tapped, unless `open_and_tap` is set. The point was
+    aimed at the screen the caller last saw, which was not this app's, so after the start it would land
+    on a screen nobody has looked at (on a phone whose battery page belongs to another app, a tap meant
+    for that page landed on an unrelated row of the main Settings page). The report is then a refusal
+    whose `focus_after` names the window now in front, so the caller reads the screen again and aims
+    anew."""
     run = run or _runner(adb, env)
     report: dict = {"outcome": "refused", "why": "", "focus_before": "", "focus_after": "",
                     "appeared": None, "gone": None, "screenshot": None, "launched": None}
@@ -310,6 +318,13 @@ def checked_tap(serial: str, package: str, x: int, y: int, *, idle: float = 3.0,
         report["launched"] = launch_how(serial, package, run, link=link)
         if report["launched"] is None:
             report["why"] = f"{package} could not be started (no launcher activity, launcher intent or link started it)"
+            return report
+        if not open_and_tap:
+            sleep(settle)
+            report["focus_after"] = focus(serial, run)
+            report["why"] = (f"{package} was not in front, so it was opened ({report['launched']}) and not tapped. "
+                             f"In front now is {report['focus_after'].strip() or 'a window adb could not name'}. "
+                             "Read the screen again and aim anew, or pass open_and_tap to tap right after opening")
             return report
     end = clock() + wait
     while (why := why_not(serial, package, y, run, idle=idle, still=still, sleep=sleep)) is not None:
@@ -496,6 +511,10 @@ def main(argv: list[str]) -> int:
     t.add_argument("--out", help="save a screenshot here after the tap")
     t.add_argument("--link", help="a link the app opens, tried when it has to be started and its "
                                   "launcher activity and the launcher intent do not start it")
+    t.add_argument("--open-and-tap", action="store_true",
+                   help="when the app has to be started first, tap right after starting it (by default it "
+                        "only starts the app and reports what is in front, since the point was aimed at "
+                        "another screen)")
     t.add_argument("--json", action="store_true", help="print the whole report as JSON")
     t.add_argument("--adb", default=ADB)
     r = sub.add_parser("read", help="the texts, bounds and clickable flags on an app's screen, read only "
@@ -594,7 +613,8 @@ def main(argv: list[str]) -> int:
                 print(f"{n['text'] or n['desc'] or n['id']}\t{n['bounds']}{flag}")
         return 0 if report["outcome"] == "success" else 2
     report = checked_tap(a.serial, a.package, a.x, a.y, idle=a.idle, still=not a.no_still,
-                         read=not a.no_read, wait=a.wait, settle=a.settle, out=a.out, link=a.link, adb=a.adb)
+                         read=not a.no_read, wait=a.wait, settle=a.settle, out=a.out, link=a.link,
+                         open_and_tap=a.open_and_tap, adb=a.adb)
     if a.json:
         print(json.dumps(report, ensure_ascii=False, indent=1))
     else:
