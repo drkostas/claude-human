@@ -147,6 +147,11 @@ claude-human android tap --serial HOST:PORT --package <package> X Y --json
   the texts that appeared and went.
 - When an app does not start (`could not be started`), name a link it opens with `--link` (for example
   its `scheme://` home). `launched` in the report says which way started it.
+- When the app was not in front, `android tap` starts it and does not tap. It refuses with "opened ...
+  and not tapped" and names the window now in front. Read the screen again and aim at what is there,
+  because a point taken from another app's screen lands on something else (a battery page that belongs
+  to its own app, for example, while the main Settings page opens). Pass `--open-and-tap` only when the
+  point is right for the app's first screen.
 
 ## Testing a gesture on a phone yourself
 

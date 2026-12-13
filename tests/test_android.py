@@ -99,9 +99,36 @@ def test_a_shade_over_the_app_is_not_focus():
 
 def test_brings_the_app_forward_with_am_start_never_monkey():
     f = Fake([SHADE, SHADE, APP_FOCUS])
-    assert android.tap("dev", PKG, 1, 2, run=f, sleep=lambda s: None)[0] == "success"
+    assert android.tap("dev", PKG, 1, 2, run=f, sleep=lambda s: None, open_and_tap=True)[0] == "success"
     assert f.starts() == [["-s", "dev", "shell", "am", "start", "-n", f"{PKG}/.MainActivity"]]
     assert not any("monkey" in c for c in f.calls) and len(f.taps()) == 1
+
+
+def test_an_app_it_had_to_open_is_opened_and_not_tapped():
+    # The point was aimed at the screen the caller saw, and that was not this app's screen, so a tap after
+    # opening the app would land on a screen nobody has looked at. It opens the app and stops there.
+    other = "  mCurrentFocus=Window{3 u0 com.example.other/com.example.other.UsageActivity}"
+    f = Fake([other, other, APP_FOCUS])
+    r = tap(f)
+    assert r["outcome"] == "refused" and not f.taps()
+    assert r["launched"].startswith("activity") and len(f.starts()) == 1
+    assert f"{PKG}/{PKG}.MainActivity" in r["focus_after"]
+    assert "not tapped" in r["why"] and f"{PKG}/{PKG}.MainActivity" in r["why"] and "Read the screen again" in r["why"]
+    outcome, why = android.tap("dev", PKG, 10, 20, run=Fake([other, other, APP_FOCUS]), sleep=lambda s: None)
+    assert outcome == "refused" and "not tapped" in why
+
+
+def test_open_and_tap_keeps_the_old_way_when_asked():
+    other = "  mCurrentFocus=Window{3 u0 com.example.other/com.example.other.UsageActivity}"
+    f = Fake([other, other, APP_FOCUS])
+    r = tap(f, open_and_tap=True)
+    assert r["outcome"] == "success" and len(f.taps()) == 1 and r["launched"].startswith("activity")
+
+
+def test_an_app_already_in_front_is_tapped_without_opening_it():
+    f = Fake([APP_FOCUS])
+    r = tap(f)
+    assert r["outcome"] == "success" and len(f.taps()) == 1 and r["launched"] is None and not f.starts()
 
 
 def test_a_locked_phone_or_no_launcher_is_refused():
@@ -224,7 +251,7 @@ def test_an_app_already_in_front_counts_as_started():
 
 def test_the_tap_reports_how_it_started_the_app():
     f = Fake([SHADE, SHADE, APP_FOCUS], launcher="", am=lambda argv: (0, "Starting\n") if "-d" in argv else (0, UNRESOLVED))
-    r = tap(f, link="example://home")
+    r = tap(f, link="example://home", open_and_tap=True)
     assert r["outcome"] == "success" and r["launched"] == "link example://home" and len(f.taps()) == 1
     f = Fake([SHADE], launcher="")
     r = tap(f)

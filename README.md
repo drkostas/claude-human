@@ -223,7 +223,10 @@ claude-human android read --serial 192.0.2.10:5555 --package com.example.app --j
 `brave has-login` reads only the address column of a copy of each profile's login store, never a
 password, so it asks for nothing and shows nothing. `android tap` taps only when the app's own window
 has focus (`mCurrentFocus`, which names a notification shade, a dialog or the lock screen when one lies
-over the app), brings the app forward when it is not, and refuses on a locked phone. It starts the app by
+over the app), and refuses on a locked phone. When the app is not in front it starts the app and does not
+tap, because the point was aimed at a screen that was not this app's. The report then names the window now
+in front (`focus_after`), so the caller reads the screen again and aims anew. `--open-and-tap` taps right
+after starting the app instead. It starts the app by
 its launcher activity (`am start -n`), then by the launcher intent limited to the package, then by a link
 the app opens (`--link`, or one the package knows for the app), because some phones name a launcher
 activity that `am start -n` then reports as missing; the report says which way worked (`launched`), and
