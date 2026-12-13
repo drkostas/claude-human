@@ -82,6 +82,33 @@ SENSITIVE_JS = (
     "if(ty==='password'||/(^|\\s)cc-/.test(ac))return 'refused';")
 
 
+def write_js(*, input_event: bool = True, change: bool = True, insert_text: bool = False,
+             keyup: bool = False, blur: bool = False) -> str:
+    """A JavaScript function `(e, v)` that writes `v` into the input, textarea or select `e` through
+    the native value setter and then sends the events asked for (`input` and `change` unless turned
+    off, and the options `fill` has). Call it as `({write_js()})(element, value)` from a script that
+    finds its element by other means than one CSS selector.
+
+    It is the write alone and checks nothing. `fill` and `press_enter` refuse a password or card
+    field before they use it. A caller that builds its own script decides that for itself.
+    """
+    events = []
+    if input_event:
+        events.append("new InputEvent('input',{bubbles:true,cancelable:true,inputType:'insertText',data:v})"
+                      if insert_text else "new Event('input',{bubbles:true})")
+    if change:
+        events.append("new Event('change',{bubbles:true})")
+    if keyup:
+        events.append("new KeyboardEvent('keyup',{bubbles:true,key:'a'})")
+    if blur:
+        events.append("new Event('blur',{bubbles:true})")
+    return ("(function(e,v){var proto=e.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:"
+            "e.tagName==='SELECT'?HTMLSelectElement.prototype:HTMLInputElement.prototype;"
+            "Object.getOwnPropertyDescriptor(proto,'value').set.call(e,v);"
+            + "".join(f"e.dispatchEvent({ev});" for ev in events)
+            + ("try{e.blur()}catch(x){}" if blur else "") + "})")
+
+
 def _step(script: str, name: str | None, timeout: float | None, **kw) -> Action:
     step: dict = {"script": script}
     if name:
@@ -122,24 +149,13 @@ def fill(selector: str, value: str, *, name: str | None = None, timeout: float |
     - `keyup`: also send a keyup, and `blur`: also move focus away at the end, for a page that
       validates on leaving the field.
     """
-    event = ("new InputEvent('input',{bubbles:true,cancelable:true,inputType:'insertText',data:v})"
-             if insert_text else "new Event('input',{bubbles:true})")
-    after = ""
-    if keyup:
-        after += "e.dispatchEvent(new KeyboardEvent('keyup',{bubbles:true,key:'a'}));"
-    if blur:
-        after += "e.dispatchEvent(new Event('blur',{bubbles:true}));try{e.blur()}catch(x){}"
     pick = ("var all=Array.prototype.slice.call(document.querySelectorAll(%s));"
             "var e=all.find(function(x){var r=x.getBoundingClientRect();return r.width>0&&r.height>0})||all[0];"
             % json.dumps(selector)) if visible_only else f"var e=document.querySelector({json.dumps(selector)});"
     script = (
         "(function(){" + pick + f"if(!e)return {json.dumps(MISSING)};" + SENSITIVE_JS + f"var v={json.dumps(str(value))};"
         + ("if(String(e.value||'').length>0)return 'kept';" if empty_only else "")
-        + "e.focus();var proto=e.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:"
-          "e.tagName==='SELECT'?HTMLSelectElement.prototype:HTMLInputElement.prototype;"
-          "Object.getOwnPropertyDescriptor(proto,'value').set.call(e,v);"
-          f"e.dispatchEvent({event});e.dispatchEvent(new Event('change',{{bubbles:true}}));"
-        + after + "return 'filled'})()")
+        + "e.focus();" + write_js(insert_text=insert_text, keyup=keyup, blur=blur) + "(e,v);return 'filled'})()")
     return _step(script, name, timeout, ok=("filled", "kept") if empty_only else ("filled",))
 
 
@@ -184,9 +200,7 @@ def press_enter(selector: str, value: str | None = None, *, name: str | None = N
     `value` in it through the native setter when one is given. Answers "entered"."""
     put = ""
     if value is not None:
-        put = (SENSITIVE_JS + "var proto=e.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;"
-               f"Object.getOwnPropertyDescriptor(proto,'value').set.call(e,{json.dumps(str(value))});"
-               "e.dispatchEvent(new Event('input',{bubbles:true}));")
+        put = SENSITIVE_JS + f"{write_js(change=False)}(e,{json.dumps(str(value))});"
     body = (put + "e.focus();['keydown','keypress','keyup'].forEach(function(t){"
             "e.dispatchEvent(new KeyboardEvent(t,{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true}))});"
             "return 'entered'")
