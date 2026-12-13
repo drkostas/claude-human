@@ -457,6 +457,7 @@ steps = [
     retire.disable_extension("extension_disabled", "org.example.Sync.FinderExtension"),
     retire.disable_service("launcher_disabled", "org.example.Launcher", "gui"),
     retire.hold_app("app_held", app, "/path/to/held", "example"),
+    retire.block_run("run_blocked", lambda: retire.held_copies("/path/to/held", "example", "Sync.app")[-1]),
 ]
 records = retire.retire(steps)       # every step, each read back, as plain JSON
 retire.undo(records)                 # later, from the records you kept
