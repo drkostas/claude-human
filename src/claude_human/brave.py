@@ -216,34 +216,104 @@ def _open_in_profile(app: str, profile: str, env: Mapping[str, str] | None = Non
                    env=dict(env) if env is not None else None, check=True)
 
 
+#: the pages a window the browser has just made shows before anything is loaded in it
+BLANK_PAGES = ("about:blank", "chrome://newtab", "chrome://new-tab-page", "brave://newtab", "chrome-search://")
+
+
+def _quoted(text: str) -> str:
+    """`text` as the inside of an AppleScript string."""
+    return text.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def _make_script(app: str, name: str | None) -> str:
+    """One AppleScript that makes a window, names it when `name` is given, and returns its id, so the window
+    is never left between being made and being named by a second call that might not come."""
+    named = f'\n  set given name of w to "{_quoted(name)}"' if name else ""
+    return f'tell application "{app}"\n  set w to make new window{named}\n  return id of w\nend tell'
+
+
+def given_name(window: str, app: str = APP, *, env: Mapping[str, str] | None = None) -> str | None:
+    """The name the window was given ("" when it has none), None when the browser could not be asked."""
+    if not str(window).isdigit():
+        return None
+    rc, out = osa(f'tell application "{app}" to get given name of window id {window}', 10, env=env)
+    return out if rc == 0 else None
+
+
+def _name(window: str, name: str, app: str = APP, *, env: Mapping[str, str] | None = None) -> None:
+    osa(f'tell application "{app}" to set given name of window id {window} to "{_quoted(name)}"', 10, env=env)
+
+
+def only_blank(window: str, app: str = APP, *, env: Mapping[str, str] | None = None) -> bool:
+    """True when every tab of the window shows a blank or new-tab page. False when it shows anything else,
+    has no tab, or could not be read, so a window that is not provably empty is never taken for one."""
+    got = list_tabs(app, window, timeout=10, env=env)
+    return bool(got) and all((t.get("url") or "").startswith(BLANK_PAGES) for t in got)
+
+
 def new_window(app: str = APP, *, ids=None, yids=None, make=None, wait: float = 10.0,
                step: float = 0.2, env: Mapping[str, str] | None = None,
-               profile: str | None = None) -> tuple[str | None, int | None]:
-    """Make a new browser window: (its id, its yabai id or None). The new window is the one listed
-    after and not before; two new yabai windows at once are not told apart, so no yabai id is guessed.
-    With `profile` the window is that profile's (see `_open_in_profile`); without it the browser picks,
-    which is the profile used last. `ids`, `yids` and `make` stand in for the browser and yabai in a test."""
-    ids = ids or (lambda: window_ids(app, env=env))
+               profile: str | None = None, name: str | None = None,
+               named=None, set_name=None, blank=None, close=None) -> tuple[str | None, int | None]:
+    """Make a new browser window: (its id, its yabai id or None), or (None, None) with nothing left open.
+
+    A window that was made and then lost is the leak this guards against: it stays open, nothing names it
+    and nothing closes it. So the window is either given back to the caller, or closed here:
+
+      * it is made, and named when `name` is given, in one AppleScript call that returns its id;
+      * with `name`, the name is read back, set once more if it did not hold, and the window is closed when
+        it still does not hold;
+      * when the id did not come back (the call ran out of time, or `profile` opened the window through
+        another start of the browser), the new window is the one listed after and not before. When that is
+        not exactly one window, every window that appeared meanwhile showing only a blank or new-tab page
+        is closed (BLANK_PAGES), because one of them is this call's. A window showing anything else is
+        never closed, and nothing is closed when the windows before could not be listed.
+
+    Two new yabai windows at once are not told apart, so no yabai id is guessed. With `profile` the window
+    is that profile's (see `_open_in_profile`); without it the browser picks, which is the profile used
+    last. `ids`, `yids`, `make`, `named`, `set_name`, `blank` and `close` stand in for the browser and yabai
+    in a test; `make` may return the new window's id, or nothing."""
+    ids = ids or (lambda: _read_window_ids(app, env=env))
     yids = yids or (lambda: yabai_ids(app, env=env))
+    named = named or (lambda w: given_name(w, app, env=env))
+    set_name = set_name or (lambda w, n: _name(w, n, app, env=env))
+    blank = blank or (lambda w: only_blank(w, app, env=env))
+    close = close or (lambda w: close_window(w, app, env=env))
     if make is None:
-        make = ((lambda: _open_in_profile(app, profile, env)) if profile else
-                (lambda: osa(f'tell application "{app}" to make new window', env=env)))
+        def make():
+            if profile:
+                _open_in_profile(app, profile, env)
+                return None
+            rc, out = osa(_make_script(app, name), env=env)
+            return out if rc == 0 else None
     before, ybefore = ids(), yids()
-    make()
-    wid = None
-    # by the clock: each listing is an AppleScript call that can itself take its whole 30 s timeout,
-    # so a count of polls once waited 50 times as long as `wait`
-    end = time.monotonic() + (wait if _deadline is None else min(wait, max(0.0, _deadline - time.monotonic())))
-    while True:
-        new = ids() - before
-        if len(new) == 1:
-            wid = new.pop()
-            break
-        if time.monotonic() >= end:
-            break
-        time.sleep(step)
+    made = make()
+    wid = str(made).strip() if made is not None and str(made).strip().isdigit() else None
+    if wid is None and before is not None:
+        # by the clock: each listing is an AppleScript call that can itself take its whole 30 s timeout,
+        # so a count of polls once waited 50 times as long as `wait`
+        end = time.monotonic() + (wait if _deadline is None else min(wait, max(0.0, _deadline - time.monotonic())))
+        new: set[str] = set()
+        while True:
+            new = (ids() or set()) - before
+            if len(new) == 1:
+                wid = new.pop()
+                break
+            if time.monotonic() >= end:
+                break
+            time.sleep(step)
+        if wid is None:
+            for w in sorted(new):
+                if blank(w):
+                    close(w)
+            return None, None
     if wid is None:
         return None, None
+    if name is not None and named(wid) != name:
+        set_name(wid, name)
+        if named(wid) != name:
+            close(wid)
+            return None, None
     yid = None
     if ybefore is not None:
         for _ in range(int(3 / step)):

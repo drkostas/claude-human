@@ -1474,7 +1474,8 @@ def test_without_a_profile_the_window_is_made_as_before(monkeypatch):
     monkeypatch.setattr(brave, "osa", osa)
     monkeypatch.setattr(brave.subprocess, "run", lambda *a, **k: pytest.fail("no profile, no second start"))
     assert brave.new_window(ids=lambda: set(ids), yids=lambda: None, step=0.01) == ("600", None)
-    assert made == [f'tell application "{brave.APP}" to make new window']
+    assert made == [brave._make_script(brave.APP, None)]
+    assert "given name" not in made[0]                 # no name asked, none set
 
 
 def test_a_kept_window_is_given_only_to_a_run_in_the_same_profile(tmp_path):
@@ -1682,3 +1683,65 @@ def test_a_browser_that_answers_with_no_window_has_not_come_back(monkeypatch):
     p = FakeProcs(pids=(), answers_after=10**6)
     outcome, detail = brave.start(procs=p, answer_wait=6)
     assert outcome == "failure" and "showed no window" in detail["message"] and "profile picker" in detail["message"]
+
+
+def _maker(start, *, name_holds=True, blank=("900",)):
+    """A stand-in browser: its window ids, the names it holds, what was closed and named."""
+    b = {"ids": set(start), "names": {}, "closed": [], "set": []}
+    b["seams"] = {
+        "ids": lambda: set(b["ids"]), "yids": lambda: None, "step": 0.01, "wait": 0.05,
+        "named": lambda w: b["names"].get(w, ""),
+        "set_name": lambda w, n: b["set"].append((w, n)) or (b["names"].__setitem__(w, n) if name_holds else None),
+        "blank": lambda w: w in blank,
+        "close": lambda w: b["closed"].append(w) or b["ids"].discard(w)}
+    return b
+
+
+def test_a_named_window_is_made_and_named_in_one_call_and_given_back():
+    b = _maker({"100"})
+
+    def make():
+        b["ids"].add("700")
+        b["names"]["700"] = "parked sites"
+        return "700"
+    assert brave.new_window(make=make, name="parked sites", **b["seams"]) == ("700", None)
+    assert b["closed"] == [] and b["set"] == []
+    script = brave._make_script("Brave Browser", 'parked "x"')
+    assert 'set w to make new window\n  set given name of w to "parked \\"x\\""\n  return id of w' in script
+
+
+def test_a_window_whose_name_did_not_hold_is_named_again_or_closed():
+    b = _maker({"100"})
+    assert brave.new_window(make=lambda: b["ids"].add("700") or "700", name="parked sites", **b["seams"]) == (
+        "700", None)                                    # set once more, and it held
+    assert b["set"] == [("700", "parked sites")] and b["closed"] == []
+    b = _maker({"100"}, name_holds=False)
+    assert brave.new_window(make=lambda: b["ids"].add("700") or "700", name="parked sites", **b["seams"]) == (
+        None, None)
+    assert b["closed"] == ["700"], "a window that cannot be named is closed, never left for a second copy"
+
+
+def test_a_made_window_whose_id_never_came_back_is_closed_not_left():
+    b = _maker({"100"})
+    assert brave.new_window(make=lambda: b["ids"].update({"900", "901"}), **b["seams"]) == (None, None)
+    assert b["closed"] == ["900"], "the blank new window is closed and the other new window is left alone"
+    b = _maker({"100"})
+    assert brave.new_window(make=lambda: None, **b["seams"]) == (None, None) and b["closed"] == []
+
+
+def test_nothing_is_closed_when_the_windows_before_could_not_be_listed():
+    b = _maker({"100"})
+    seams = {**b["seams"], "ids": lambda: None}
+    assert brave.new_window(make=lambda: b["ids"].add("900"), **seams) == (None, None)
+    assert b["closed"] == [], "without the list before, no window is known to be new"
+
+
+def test_only_blank_reads_every_tab_and_takes_an_unread_window_for_not_blank(monkeypatch):
+    rows = {"1": "1\t11\tchrome://newtab/\tNew Tab\n1\t12\tabout:blank\t\n",
+            "2": "2\t21\tchrome://newtab/\tNew Tab\n2\t22\thttps://example.org/\tx\n", "3": ""}
+    monkeypatch.setattr(brave, "osa", lambda script, *a, **k: (0, rows["1" if "id 1}" in script else
+                                                                    "2" if "id 2}" in script else "3"]))
+    assert brave.only_blank("1") is True
+    assert brave.only_blank("2") is False and brave.only_blank("3") is False
+    monkeypatch.setattr(brave, "osa", lambda *a, **k: (-1, ""))
+    assert brave.only_blank("1") is False
