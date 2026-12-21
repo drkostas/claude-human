@@ -135,6 +135,55 @@ def path_of(pid: str, *, into: str | os.PathLike | None = None) -> Path | None:
     return None
 
 
+#: the longest side a card-sized copy keeps, and the largest file that is shown as it is instead
+THUMB_SIDE = 900
+THUMB_KEEP_BYTES = 150 * 1024
+
+
+def thumb(pid: str, side: int = THUMB_SIDE, *, into: str | os.PathLike | None = None) -> Path | None:
+    """A small copy of a stored picture for showing it at card size, or the picture itself.
+
+    Returns the stored file when it is already small (at most THUMB_KEEP_BYTES) or when this
+    computer cannot resize (no ``sips``), and otherwise a JPEG whose longer side is ``side``,
+    made once and kept in a ``thumbs`` folder beside the pictures, named by id and side. A phone
+    over a slow link then fetches tens of kilobytes where the picture itself is megabytes. None
+    for an id that is not stored. ``side`` is held between 100 and MAX_SIDE so a request cannot
+    ask for an unbounded number of copies.
+    """
+    src = path_of(pid, into=into)
+    if src is None:
+        return None
+    side = max(100, min(int(side), MAX_SIDE))
+    sips = _sips()
+    if sips is None or src.stat().st_size <= THUMB_KEEP_BYTES:
+        return src
+    w, h = _size(src, sips)
+    if w and h and max(w, h) <= side and src.suffix == ".jpg":
+        return src
+    out_dir = folder(into) / "thumbs"
+    dest = out_dir / f"{pid}-{side}.jpg"
+    if dest.is_file():
+        return dest
+    out_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    tmp = out_dir / f".{pid}-{side}.{os.getpid()}.jpg"
+    try:
+        r = subprocess.run([sips, "-Z", str(side), "-s", "format", "jpeg", "-s", "formatOptions", "78",
+                            str(src), "--out", str(tmp)], capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return src
+    if r.returncode != 0 or not tmp.is_file() or tmp.stat().st_size >= src.stat().st_size:
+        tmp.unlink(missing_ok=True)
+        return src
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, dest)
+    return dest
+
+
+def content_type(p: Path) -> str:
+    """The media type of a stored or thumbnail file, from its extension."""
+    return _TYPES.get(p.suffix, "application/octet-stream")
+
+
 def data_uri(pid: str, *, into: str | os.PathLike | None = None) -> str | None:
     """The stored picture as a data: URI, or None (see path_of)."""
     p = path_of(pid, into=into)
