@@ -74,3 +74,32 @@ def test_paths_named_in_a_text_are_found_once_each(tmp_path):
             f"Not these: {tmp_path / 'missing.png'}, {tmp_path / 'fake.png'}, http://example.org/x.png.")
     assert pictures.paths_in(text) == [str(a), str(b)]
     assert pictures.paths_in("") == [] and pictures.paths_in(None) == []
+
+
+def test_a_large_picture_has_a_small_copy_made_once(tmp_path, store_dir):
+    if shutil.which("sips") is None:
+        pytest.skip("sips is macOS only")
+    import os
+    rows = b"".join(b"\x00" + os.urandom(1200) for _ in range(1200))
+    def chunk(tag, data):
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+    big = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1200, 1200, 8, 0, 0, 0, 0))
+           + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+    src = tmp_path / "noisy.png"
+    src.write_bytes(big)
+    p = pictures.store(src, max_side=1600)
+    small = pictures.thumb(p["id"], 300)
+    assert small.parent.name == "thumbs" and small.suffix == ".jpg"
+    assert small.stat().st_size < p["bytes"] / 5
+    assert pictures.content_type(small) == "image/jpeg"
+    mtime = small.stat().st_mtime_ns
+    assert pictures.thumb(p["id"], 300) == small and small.stat().st_mtime_ns == mtime
+
+
+def test_a_small_picture_is_its_own_copy_and_a_bad_id_has_none(tmp_path, store_dir):
+    src = tmp_path / "tiny.png"
+    src.write_bytes(png(40, 20))
+    p = pictures.store(src)
+    assert pictures.thumb(p["id"]) == store_dir / f"{p['id']}.png"
+    assert pictures.thumb("../../etc/passwd") is None
+    assert pictures.thumb("0" * 64) is None
