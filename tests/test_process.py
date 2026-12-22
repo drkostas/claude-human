@@ -29,6 +29,35 @@ def test_ancestors_walk_up_and_stop_at_a_loop():
     assert process.ancestors(7, procs) == [7, 8]
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="libproc is macOS")
+def test_parents_is_the_whole_table_with_no_process_started(monkeypatch):
+    import subprocess
+    child = subprocess.Popen(["/bin/sleep", "30"])
+    try:
+        from_ps = {int(a): int(b) for a, b in (ln.split() for ln in subprocess.run(
+            ["/bin/ps", "-A", "-o", "pid=,ppid="], capture_output=True, text=True).stdout.splitlines())}
+        monkeypatch.setattr(subprocess, "Popen", None)           # a reader that starts anything fails here
+        table = process.parents()
+    finally:
+        monkeypatch.undo()
+        child.kill()
+        child.wait()
+    assert table[child.pid]["ppid"] == os.getpid() and table[os.getpid()]["ppid"] == os.getppid()
+    assert table[1]["ppid"] == 0                                  # another user's process is in it
+    both = set(table) & set(from_ps)
+    assert len(both) > 0.8 * len(from_ps) and sum(table[p]["ppid"] != from_ps[p] for p in both) <= 3
+    assert process.ancestors(child.pid, table)[:2] == [child.pid, os.getpid()]
+
+
+def test_parents_raises_when_there_is_no_list(monkeypatch):
+    class NoList:
+        def proc_listallpids(self, buf, size):
+            return 0
+    monkeypatch.setattr(process.ctypes, "CDLL", lambda *a, **k: NoList())
+    with pytest.raises(OSError):
+        process.parents()
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="proc_pid_rusage is macOS")
 def test_footprint_of_this_process():
     gb = process.footprint_gb(os.getpid())
