@@ -289,6 +289,8 @@ claude-human brave - next.js --window <id>                      # continue in th
 claude-human brave --tab-url forms.example.org/apply step.js     # the one open tab with that address, as it is
 claude-human brave --tab-url forms.example.org/apply --steps flow.json  # scripts and waits in order, in that tab
 claude-human brave save https://example.org/post post.pdf         # a signed-in page saved as pdf or mhtml
+claude-human brave read-many urls.txt read.js answers.jsonl      # a list of pages, at a pace the site accepts
+claude-human page-picture report.html report.png --width 390     # a local page as a phone shows it, no sign-ins
 ```
 
 The page opens in a new window of the person's own browser, which has their cookies and saved
@@ -315,6 +317,13 @@ passwords, never in one of their windows. The script may be async and assigns it
   The tool cannot tell which step is the act, so a flow that sends or confirms must mark that step
   `gate` (first call) and `irreversible` (second call) itself. An unmarked Confirm runs like any step.
 - Steps that fill a field, click a button by its words, pick an option, press Enter, tick a box or read text are built with `claude_human.page_actions` (`fill`, `click_text`, `pick_option`, `press_enter`, `check`, `read_text`, `wait`) and run with `page_actions.run_actions`, which stops at the first step whose page answer is not the one it needed ("missing", "no-option"). Use them rather than hand-writing the value-setter script, which a controlled input needs and a plain `.value =` does not satisfy.
+- A run with `--window` and no `--keep-open` is the last step of its flow, and it closes a window that a
+  kept run made. Pass `--keep-open` on every step but the last. The run says so on stderr when it closes one.
+- Read more than a few pages of one site with `brave read-many`, never with a loop of your own. It waits
+  between pages, sees a 429 or 503 before the script runs, asks again later, and writes each answer as it is
+  read. When it stops (exit 1), the same command goes on from there.
+- `page-picture PAGE OUT.png` draws a local HTML file or an address with an empty browser profile. Look at the
+  picture before you show anyone the page. `wide` in its answer means the page scrolls sideways at that width.
 - `brave save URL OUT.pdf|OUT.mhtml` (`brave.save_page`) saves a page the person is signed in to. It
   swaps video players for the page's image, waits for every image and waits for the file to be
   written. A PDF needs the `pdf` extra.

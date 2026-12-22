@@ -220,6 +220,18 @@ claude-human android tap --serial 192.0.2.10:5555 --package com.example.app 540 
 claude-human android read --serial 192.0.2.10:5555 --package com.example.app --json
 ```
 
+`brave read-many` runs one script on a list of pages of a site, in one window, and waits between them.
+Before the script runs it looks at how the page was answered. After "too many requests" (429), 503 or no
+answer it waits a minute and asks again, longer each time. Each answer is a line in the output file as soon as
+it is read, so the same command goes on from where it stopped. `page-picture` draws a local HTML file, or an
+address, into a PNG the way a phone shows it, with no window and none of your sign-ins (it needs
+`pip install 'claude-human[pdf]'` and `playwright install chromium`).
+
+```bash
+claude-human brave read-many urls.txt read.js answers.jsonl --pace 5
+claude-human page-picture report.html report.png --width 390
+```
+
 `brave has-login` reads only the address column of a copy of each profile's login store, never a
 password, so it asks for nothing and shows nothing. `android tap` taps only when the app's own window
 has focus (`mCurrentFocus`, which names a notification shade, a dialog or the lock screen when one lies

@@ -1222,6 +1222,21 @@ def test_a_window_a_kept_run_made_is_closed_by_the_run_that_ends_the_flow(monkey
     assert out["result"] == "done"
     assert len(closed) == 1 and "window whose id is 7" in closed[0]
     assert not (tmp_path / "claude-a.json").exists(), "the record of a closed window goes with it"
+    assert out["ended"] is True
+
+
+def test_the_command_says_when_it_closed_the_window_and_how_to_keep_it(monkeypatch, tmp_path, capsys):
+    # a reader of many pages passed --window alone, lost its window after one page and got no word about it
+    js = tmp_path / "x.js"
+    js.write_text("1")
+    answer = {"result": "done", "window": "7", "yabai": None, "reused": False}
+    monkeypatch.setattr(brave, "run", lambda *a, **k: {**answer, "ended": True})
+    assert brave.main(["-", str(js), "--window", "7"]) == 0
+    said = capsys.readouterr()
+    assert said.out == "done\n" and "WINDOW 7 CLOSED" in said.err and "--keep-open" in said.err
+    monkeypatch.setattr(brave, "run", lambda *a, **k: {**answer, "ended": False})
+    assert brave.main(["-", str(js), "--window", "7"]) == 0
+    assert "CLOSED" not in capsys.readouterr().err
 
 
 def test_a_window_no_kept_run_made_is_never_closed(monkeypatch, tmp_path):

@@ -79,6 +79,17 @@ def build_parser() -> argparse.ArgumentParser:
                                  "(brave --tab-url PART JS_FILE), whether it has a saved login (brave has-login SITE), or put files into a page's "
                                  "file input (brave upload WINDOW SELECTOR FILE...)")
 
+    pg = sub.add_parser("page-picture", help="draw a web page or a local HTML file into a PNG at a phone's width, with "
+                                             "no window and none of the person's sign-ins (needs the pdf extra)")
+    pg.add_argument("page", help="an HTML file, or an http(s) address")
+    pg.add_argument("out", help="the PNG to write")
+    pg.add_argument("--width", type=int, default=390, help="CSS pixels (default 390, a phone; 1440 for a laptop)")
+    pg.add_argument("--height", type=int, default=844, help="the first screen's height (default 844)")
+    pg.add_argument("--first-screen", action="store_true", help="only the first screen, not the whole page")
+    pg.add_argument("--scale", type=float, default=2.0, help="picture pixels per CSS pixel (default 2)")
+    pg.add_argument("--dark", action="store_true", help="ask the page for its dark colours")
+    pg.add_argument("--timeout", type=float, default=30.0, help="seconds the page may take to load (default 30)")
+
     sub.add_parser("keep-active", help="tap a bare Shift key through the virtual keyboard at an interval inside a daily "
                                        "window with a random start and end, so a presence app sees the Mac in use")
     sub.add_parser("steps", help="drive one window through the station a step at a time, from step files, "
@@ -426,6 +437,20 @@ def main(argv: list[str] | None = None) -> int:
             print(line)
         return 0 if prepare.succeeded(log) else 1
 
+    if cmd == "page-picture":
+        from . import page_picture  # noqa: PLC0415 - needs Playwright
+        try:
+            out = page_picture.take(args.page, args.out, width=args.width, height=args.height,
+                                    whole=not args.first_screen, scale=args.scale, dark=args.dark,
+                                    timeout=args.timeout)
+        except (ValueError, FileNotFoundError) as e:
+            print(str(e), file=sys.stderr)
+            return 2
+        except (TimeoutError, RuntimeError) as e:
+            print(str(e), file=sys.stderr)
+            return 1
+        print(json.dumps(out))
+        return 0
     if cmd == "unattended":
         from . import unattended  # noqa: PLC0415
         print(json.dumps(unattended.read(), indent=2))
