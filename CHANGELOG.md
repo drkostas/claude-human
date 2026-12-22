@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `whatsapp_web.collect` takes `end_at`, a time on its clock the reading must end by. It does not start a step when the longest step so far would run past it, and says it stopped for `time`. A number of steps chosen in advance ran over whenever a busy computer made each step slower than the guess.
 - `claude_human.process.parents()` gives every process and its parent in about two milliseconds, read from libproc with no `ps` started. On an overloaded Mac a `ps` can take longer than its caller waits, and a caller that then goes on with an empty table acts as if nothing runs. It raises when there is no list to give.
 - `claude_human.tasks.pictures.thumb(id, side)` gives a small JPEG copy (900 pixels on the longer side by default) of a stored picture, made once with `sips` and kept in a `thumbs` folder beside the pictures, so a phone on a slow link can show a card in tens of kilobytes instead of megabytes. A picture that is already small, or a computer without `sips`, gets the stored file itself. `content_type(path)` names the media type of either.
 

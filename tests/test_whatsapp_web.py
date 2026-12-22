@@ -355,6 +355,57 @@ def test_collect_says_when_nothing_scrolls_and_keeps_what_it_read():
     assert len(_ids(raw)) == 3 and how["stopped"] == "no_scroller" and how["scroller"] == 0 and how["steps"] == 0
 
 
+class _SlowPage:
+    """A page with no end that brings one new message a step, on a clock each step moves by `cost`."""
+
+    def __init__(self, cost):
+        self.cost, self.now, self.step = cost, 0.0, 0
+
+    def clock(self):
+        return self.now
+
+    def sleep(self, _s):
+        self.now += self.cost
+
+    def __call__(self, script):
+        if script == wa.MESSAGES:
+            return json.dumps([{"id": f"m{self.step}"}])
+        self.step += 1
+        return json.dumps({"found": True, "depth": 1, "top_before": self.step, "top_after": self.step + 1})
+
+
+def _timed(cost, end_at):
+    page = _SlowPage(cost)
+    _raw, how = wa.collect(page, 100, max_steps=20, wait_s=1.5, sleep=page.sleep, end_at=end_at, clock=page.clock)
+    return page, how
+
+
+def test_collect_ends_by_the_time_it_is_given_when_steps_cost_more_than_the_wait():
+    page, how = _timed(2.5, 37.0)
+    assert how["stopped"] == "time" and how["steps"] == 14, how
+    assert page.now == 35.0, "a fifteenth step would have ended at 37.5"
+
+
+def test_collect_takes_every_step_that_fits_exactly():
+    page, how = _timed(2.5, 37.5)
+    assert how["steps"] == 15 and page.now == 37.5, "the step that ends at the time itself is taken"
+
+
+def test_collect_on_a_fast_page_still_takes_all_its_steps():
+    page, how = _timed(1.8, 37.0)
+    assert how["stopped"] == "max_steps" and how["steps"] == 20 and page.now < 37.0
+
+
+def test_collect_with_no_time_left_keeps_the_first_read():
+    page, how = _timed(2.5, 1.0)
+    assert how["stopped"] == "time" and how["steps"] == 0 and how["first"] == 1 and page.now == 0.0
+
+
+def test_collect_without_an_end_is_bound_by_its_steps_alone():
+    page, how = _timed(2.5, None)
+    assert how["stopped"] == "max_steps" and how["steps"] == 20 and page.now == 50.0
+
+
 def test_collect_with_no_chat_open_reads_nothing():
     raw, how = wa.collect(lambda s: "null", 20, sleep=lambda s: None)
     assert raw is None and how["stopped"] == "no_chat" and how["first"] == 0
