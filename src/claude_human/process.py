@@ -9,6 +9,9 @@
   processes are listed, because lsof cannot see another user's sockets, so an empty list is not
   proof that nothing listens.
 - `ancestors(pid, procs)`: `pid` and every parent above it, from a process table.
+- `parents()`: every process and its parent, from libproc in about two milliseconds. It starts no `ps`,
+  which can take longer than a caller waits on an overloaded Mac, and it raises when the kernel gives no list,
+  so "could not look" is never an empty table.
 - `footprint_gb(pid)`: a process's memory footprint, the figure Activity Monitor and `top` show as
   memory (phys_footprint, which counts compressed pages), from proc_pid_rusage in about a
   microsecond instead of a `top` run of about 0.65 s. Only the user's own processes; another user's
@@ -100,6 +103,27 @@ def ancestors(pid: int, procs: dict[int, dict]) -> list[int]:
         out.append(pid)
         seen.add(pid)
         pid = procs[pid].get("ppid")
+    return out
+
+
+def parents() -> dict[int, dict]:
+    """Every process and its parent, as the table `ancestors` takes: {pid: {"ppid": parent}}.
+
+    Read from libproc (proc_listallpids, then PROC_PIDT_SHORTBSDINFO for each, which answers for other users'
+    processes too), with no process started. One that ends while the list is read is left out. Raises OSError when
+    the kernel gives no list, because an empty table would say that nothing runs."""
+    lib = ctypes.CDLL(ctypes.util.find_library("proc") or "/usr/lib/libproc.dylib", use_errno=True)
+    buf = (ctypes.c_int * (max(lib.proc_listallpids(None, 0), 0) + 512))()          # room for ones that start meanwhile
+    n = lib.proc_listallpids(buf, ctypes.sizeof(buf))
+    if n <= 0:
+        raise OSError(ctypes.get_errno(), "the list of processes could not be read")
+    info = (ctypes.c_uint32 * 16)()                                                  # proc_bsdshortinfo: pid, ppid, ...
+    size, out = ctypes.sizeof(info), {}
+    for pid in buf[:n]:
+        if lib.proc_pidinfo(pid, 13, ctypes.c_uint64(0), info, size) == size:        # PROC_PIDT_SHORTBSDINFO
+            out[pid] = {"ppid": info[1]}
+    if not out:
+        raise OSError(ctypes.get_errno(), "no process could be read")
     return out
 
 
