@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `page_actions.write_js` and `page_actions.fill` take `composed=True`, which lets the events of a write leave the web component (shadow root) the field is in. Without it a component that listens on its own element, such as a sign-in form built from custom elements, is never told that its field was written. The default stays as it was.
 - `claude_human.process.parents()` gives every process and its parent in about two milliseconds, read from libproc with no `ps` started. On an overloaded Mac a `ps` can take longer than its caller waits, and a caller that then goes on with an empty table acts as if nothing runs. It raises when there is no list to give.
 - `claude_human.tasks.pictures.thumb(id, side)` gives a small JPEG copy (900 pixels on the longer side by default) of a stored picture, made once with `sips` and kept in a `thumbs` folder beside the pictures, so a phone on a slow link can show a card in tens of kilobytes instead of megabytes. A picture that is already small, or a computer without `sips`, gets the stored file itself. `content_type(path)` names the media type of either.
 

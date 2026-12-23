@@ -240,3 +240,35 @@ def test_write_js_writes_an_element_found_by_other_means_and_sends_only_the_even
     assert run_js(script)["log"] == ["input.set:v1", "ev:input"]
     script = f"var e=document.querySelector('#name');{pa.write_js(input_event=False, change=False)}(e,'v2');'done'"
     assert run_js(script)["log"] == ["input.set:v2"]
+
+
+@needs_node
+def test_composed_events_reach_a_listener_outside_the_web_component():
+    # node's own Event and EventTarget know no shadow root, so the page below passes an event on to the
+    # component's element only when it is composed, which is the browser's rule for a shadow root.
+    page = """
+    class Ev { constructor(t, o) { this.type = t; Object.assign(this, o || {}); } }
+    global.Event = Ev; global.InputEvent = Ev; global.KeyboardEvent = Ev;
+    const heard = {inside: [], outside: []};
+    const box = {}; Object.defineProperty(box, 'value', {get() { return this.v; }, set(x) { this.v = x; }});
+    for (const n of ['HTMLInputElement', 'HTMLTextAreaElement', 'HTMLSelectElement']) global[n] = {prototype: box};
+    const field = Object.assign(Object.create(box), {tagName: 'INPUT', focus() {}, blur() {}, getAttribute: () => null,
+      dispatchEvent(ev) { heard.inside.push(ev.type); if (ev.bubbles && ev.composed) heard.outside.push(ev.type); }});
+    global.document = {querySelector: () => field};
+    eval(SCRIPT);
+    console.log(JSON.stringify({value: field.value, ...heard}));
+    """
+    all_four = ["input", "change", "keyup", "blur"]
+
+    def heard(script: str) -> dict:
+        r = subprocess.run([NODE, "-e", page.replace("SCRIPT", json.dumps(script))], capture_output=True, text=True, timeout=30)
+        assert r.returncode == 0, r.stderr
+        return json.loads(r.stdout)
+
+    for insert_text in (False, True):
+        ask = {"keyup": True, "blur": True, "insert_text": insert_text}
+        write = "var e=document.querySelector('x');%s(e,'v')"
+        assert heard(write % pa.write_js(**ask)) == {"value": "v", "inside": all_four, "outside": []}
+        assert heard(write % pa.write_js(**ask, composed=True)) == {"value": "v", "inside": all_four, "outside": all_four}
+        assert heard(pa.fill("#x", "v", **ask)["script"])["outside"] == []
+        assert heard(pa.fill("#x", "v", **ask, composed=True)["script"])["outside"] == all_four
