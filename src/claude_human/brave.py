@@ -81,7 +81,7 @@ set out to ""
 set cut to false
 tell application "{app}"
   repeat with w in {target}
-    set wid to ""
+    set wid to "{window or ""}"
     try
       set wid to id of w as text
       set ids to id of tabs of w
