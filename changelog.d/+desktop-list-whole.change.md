@@ -1,0 +1,2 @@
+- `desktops.spaces` raises when a display does not answer while the screen is locked, instead of returning the desktops of the displays before it.
+- `brave.list_tabs` of one window that is gone answers an empty list again, not None.

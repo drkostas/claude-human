@@ -158,6 +158,21 @@ def test_a_locked_screen_is_read_one_display_at_a_time(monkeypatch):
     assert ["query", "--spaces", "--display", "3"] in f.commands      # stopped at the first missing one
 
 
+def test_a_display_that_fails_is_not_the_last_display(monkeypatch):
+    f = LockedYabai([[{"uuid": "U1", "index": 1, "label": "one", "is-visible": True}]])
+    whole = f.run
+
+    def second_display_fails(cmd, **k):
+        r = whole(cmd, **k)
+        if cmd[2:] == ["query", "--spaces", "--display", "2"]:
+            r.returncode, r.stderr = 1, "failed to connect to socket"
+        return r
+
+    monkeypatch.setattr(desktops.subprocess, "run", second_display_fails)
+    with pytest.raises(RuntimeError, match="unreadable"):
+        desktops.spaces()                                   # never the first display's desktops alone
+
+
 def test_when_no_display_answers_the_first_error_is_raised(monkeypatch):
     f = LockedYabai([])
     monkeypatch.setattr(desktops.subprocess, "run", f.run)

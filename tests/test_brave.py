@@ -29,6 +29,8 @@ def test_a_listing_that_could_not_read_an_open_window_is_no_answer():
     assert brave.parse_tabs("11\t21\thttps://example.org/a\t" + brave.CUT + "\n")[0]["title"] == brave.CUT
     script = brave._list_script("Brave Browser")
     assert "on error" in script and "exists window id" in script and brave.CUT in script
+    # a listing of one window knows its id before reading it, so a window that is gone is an empty list
+    assert 'set wid to ""' in script and 'set wid to "77"' in brave._list_script("Brave Browser", "77")
 
 
 def test_a_process_check_that_failed_is_not_a_browser_that_is_closed(monkeypatch):

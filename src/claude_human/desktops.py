@@ -54,12 +54,16 @@ MAX_DISPLAYS = 8
 def _spaces_by_display(*, yabai: str = YABAI, env: Mapping[str, str] | None = None) -> list[dict]:
     """The desktops asked one display at a time, until a display does not exist. While the screen is
     locked, yabai answers `query --spaces` with a cut-off list, but `query --spaces --display N`
-    still answers in full. Raises when no display answered."""
+    still answers in full. Raises when a display did not answer, so the list is never short, and when
+    there is none."""
     out: list[dict] = []
     for d in range(1, MAX_DISPLAYS + 1):
         r = _run(["query", "--spaces", "--display", str(d)], yabai=yabai, env=env)
         if r.returncode != 0:
-            break
+            # only a display that does not exist ends the list: any other failure would leave it short
+            if "could not locate display" in r.stderr:
+                break
+            raise RuntimeError(f"yabai query --spaces --display {d}: {r.stderr.strip()[:200] or 'failed'}")
         try:
             out.extend(json.loads(r.stdout))
         except json.JSONDecodeError:
