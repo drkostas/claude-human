@@ -203,6 +203,13 @@ def test_an_original_is_fetched_whole_and_checked(tab):
     assert sum("subarray" in c for c in tab.calls) == 8, "read back in chunks of 700"
 
 
+def test_an_original_of_400_kb_is_read_back_in_one_call(tab):
+    tab.add("AF1QipHHHHHHHHHHHHHHHHhalf01", ms(2026, 10, 16), text="x" * 400_000)
+    got = gp.fetch(tab, "AF1QipHHHHHHHHHHHHHHHHhalf01", step_s=0.01, wait_s=20)
+    assert got["ok"] and got["data"] == b"x" * 400_000
+    assert sum("subarray" in c for c in tab.calls) == 1
+
+
 def test_a_file_of_another_size_than_its_record_is_refused(tab):
     tab.add("AF1QipHHHHHHHHHHHHHHHHbad01", ms(2026, 10, 16), badsize=999)
     got = gp.fetch(tab, "AF1QipHHHHHHHHHHHHHHHHbad01", step_s=0.01, wait_s=20)

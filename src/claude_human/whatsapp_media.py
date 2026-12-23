@@ -58,8 +58,8 @@ MAX_BYTES = 64 * 1024 * 1024
 #: the widest time window a message is looked for in, in seconds
 SENT_SPAN_MAX = 86400
 
-#: the base64 a single chunk call returns (a browser's automation answers in one string)
-CHUNK = 256 * 1024
+#: the bytes one chunk call returns as base64, the size page_file reads with (a browser's automation answers in one string)
+CHUNK = page_file.CHUNK
 
 #: what each failure means, for a caller to say in words
 WHY = {

@@ -47,8 +47,8 @@ MAX_BYTES = 256 * 1024 * 1024
 #: the most items a search returns, and the most result pages it reads (a page holds up to 300)
 MAX_ITEMS, MAX_PAGES = 500, 20
 
-#: the base64 a single chunk call returns (a browser's automation answers in one string)
-CHUNK = 256 * 1024
+#: the bytes one chunk call returns as base64, the size page_file reads with (a browser's automation answers in one string)
+CHUNK = page_file.CHUNK
 
 #: what each failure means, for a caller to say in words
 WHY = {
