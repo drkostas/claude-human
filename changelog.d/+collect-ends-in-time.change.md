@@ -1,0 +1,1 @@
+`whatsapp_web.collect` takes `end_at`, a time on its clock the reading must end by. It does not start a step when the longest step so far would run past it, and says it stopped for `time`. A number of steps chosen in advance ran over whenever a busy computer made each step slower than the guess.

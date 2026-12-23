@@ -380,8 +380,8 @@ def parse_messages(raw: str | None, *, day_first: bool = True, tz: dt.tzinfo | N
 #: how many steps' gains `collect` reports
 GAINS_KEPT = 20
 #: why `collect` stopped: enough messages, the chat's top reached, steps that brought nothing new, no
-#: element that scrolls, the most steps taken, or no chat open
-STOPS = ("enough", "top", "idle", "no_scroller", "max_steps", "no_chat")
+#: element that scrolls, the most steps taken, no time for another step, or no chat open
+STOPS = ("enough", "top", "idle", "no_scroller", "max_steps", "time", "no_chat")
 
 
 def _merge(have: list[dict], window: list[dict]) -> int:
@@ -400,13 +400,17 @@ def _merge(have: list[dict], window: list[dict]) -> int:
 
 
 def collect(js, want: int, *, max_steps: int = 20, wait_s: float = 2.0, idle_steps: int = 3,
-            sleep=time.sleep) -> tuple[str | None, dict]:
+            sleep=time.sleep, end_at: float | None = None, clock=time.monotonic) -> tuple[str | None, dict]:
     """The open chat's messages read across scroll steps and merged by id, as (`MESSAGES`-style JSON,
     oldest first, or None when no chat is open; how it collected). A page that draws only the messages
     in view holds few of them at once, so one read of `MESSAGES` misses the rest. This reads, moves
     up one step (`SCROLL_STEP`), waits `wait_s` for the page to draw, and reads again, until there are
     `want` messages, the chat's top is reached, `idle_steps` steps in a row brought nothing new, or
     `max_steps` were taken. `js` runs a script in the tab and returns its string.
+
+    `end_at` is a time on `clock` the reading must end by. A step is not started when the longest step so
+    far (or `wait_s` before the first) would run past it, so a slow browser reads fewer messages and says
+    "time", where a number of steps chosen in advance runs over by whatever each step costs beyond the guess.
 
     The second value has numbers only, besides "stopped" (one of STOPS): "first" (messages in the first
     read), "scroller" (1 when an element that scrolls was found), its "depth" above the oldest drawn
@@ -421,12 +425,17 @@ def collect(js, want: int, *, max_steps: int = 20, wait_s: float = 2.0, idle_ste
     _merge(have, [r for r in got if isinstance(r, dict) and r.get("id")])
     how["first"] = len(have)
     idle = 0
+    longest = wait_s
     while True:
         if len(have) >= want:
             how["stopped"] = "enough"
             break
         if how["steps"] >= max_steps:
             how["stopped"] = "max_steps"
+            break
+        began = clock()
+        if end_at is not None and began + longest > end_at:
+            how["stopped"] = "time"
             break
         step = _load(js(SCROLL_STEP))
         if not isinstance(step, dict) or not step.get("found"):
@@ -443,6 +452,7 @@ def collect(js, want: int, *, max_steps: int = 20, wait_s: float = 2.0, idle_ste
         n = _merge(have, [r for r in got if isinstance(r, dict) and r.get("id")]) if isinstance(got, list) else 0
         if len(how["gained"]) < GAINS_KEPT:
             how["gained"].append(n)
+        longest = max(longest, clock() - began)
         idle = 0 if n else idle + 1
         if not moved and not n:
             how["stopped"] = "top"
