@@ -41,7 +41,7 @@ import json
 from dataclasses import dataclass, field
 from typing import Callable
 
-from . import brave
+from . import brave, page_actions
 
 #: how long the page waits between typing and reading back, so a field that fills in a moment later
 #: is read after it has filled
@@ -75,6 +75,8 @@ def _check_spec(spec: dict) -> None:
 
 #: reads what a field holds, whichever kind it is
 _READ = ("const rd=b=>b.value!==undefined?String(b.value):String(b.innerText);")
+#: writes a box that has a value. The event leaves a web component the box is in, or the component never hears of it
+_WRITE = page_actions.write_js(change=False, composed=True)
 
 
 def stage_script(spec: dict, text: str) -> str:
@@ -84,9 +86,7 @@ def stage_script(spec: dict, text: str) -> str:
             "if(!b)return JSON.stringify({error:'no box'});"
             "if(rd(b).trim()!=='')return JSON.stringify({error:'box not empty',typed:rd(b)});"
             "b.focus();"
-            "if(b.value!==undefined){const d=Object.getOwnPropertyDescriptor(Object.getPrototypeOf(b),'value');"
-            "if(d&&d.set)d.set.call(b,want);else b.value=want;"
-            "b.dispatchEvent(new Event('input',{bubbles:true}));}"
+            "if(b.value!==undefined){(" + _WRITE + ")(b,want);}"
             "else{document.execCommand('insertText',false,want);}"
             f"await new Promise(r=>setTimeout(r,{SETTLE_MS}));"
             "return JSON.stringify({typed:rd(b),addressee:String((0,eval)(sp.addressee))});")
@@ -96,8 +96,7 @@ def clear_script(spec: dict) -> str:
     """Pure. The script that empties the box again."""
     return (_READ + "const sp=" + json.dumps(spec) + ";const b=document.querySelector(sp.box);"
             "if(!b)return 'no box';b.focus();"
-            "if(b.value!==undefined){const d=Object.getOwnPropertyDescriptor(Object.getPrototypeOf(b),'value');"
-            "if(d&&d.set)d.set.call(b,'');else b.value='';b.dispatchEvent(new Event('input',{bubbles:true}));}"
+            "if(b.value!==undefined){(" + _WRITE + ")(b,'');}"
             "else{document.execCommand('selectAll');document.execCommand('delete');}"
             "return 'cleared';")
 

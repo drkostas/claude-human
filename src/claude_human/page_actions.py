@@ -85,7 +85,7 @@ SENSITIVE_JS = (
 def write_js(*, input_event: bool = True, change: bool = True, insert_text: bool = False,
              keyup: bool = False, blur: bool = False, composed: bool = False) -> str:
     """A JavaScript function `(e, v)` that writes `v` into the input, textarea or select `e` through
-    the native value setter and then sends the events asked for (`input` and `change` unless turned
+    the native value setter (a custom element with a `value` through its own) and then sends the events asked for (`input` and `change` unless turned
     off, and the options `fill` has). Call it as `({write_js()})(element, value)` from a script that
     finds its element by other means than one CSS selector.
 
@@ -108,8 +108,9 @@ def write_js(*, input_event: bool = True, change: bool = True, insert_text: bool
     if blur:
         events.append("new Event('blur',{" + up + "})")
     return ("(function(e,v){var proto=e.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:"
-            "e.tagName==='SELECT'?HTMLSelectElement.prototype:HTMLInputElement.prototype;"
-            "Object.getOwnPropertyDescriptor(proto,'value').set.call(e,v);"
+            "e.tagName==='SELECT'?HTMLSelectElement.prototype:"
+            "e.tagName==='INPUT'?HTMLInputElement.prototype:Object.getPrototypeOf(e);"
+            "var d=Object.getOwnPropertyDescriptor(proto,'value');if(d&&d.set)d.set.call(e,v);else if('value' in e)e.value=v;else throw new TypeError(e.tagName+' has no value to write');"
             + "".join(f"e.dispatchEvent({ev});" for ev in events)
             + ("try{e.blur()}catch(x){}" if blur else "") + "})")
 

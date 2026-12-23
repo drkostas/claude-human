@@ -1,0 +1,1 @@
+A message staged with `compose` in a box inside a web component tells the component of its text. The box held the text before, and a component that listens on its own element was never told of it. `page_actions.write_js` now also writes a custom element that has a `value` of its own.
