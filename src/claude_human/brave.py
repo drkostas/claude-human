@@ -17,7 +17,9 @@ window. Chromium browsers that AppleScript can drive work (Brave is the default;
   with `--profile-directory`, which a Chromium browser that is already running hands to itself, and it
   is found the same way as any new window. A kept window is reused only by a run in the same profile.
 - `list_tabs` asks each window for its tab ids, addresses and titles in three calls. Asking tab by tab
-  takes about a minute for a thousand tabs; this takes under a second.
+  takes about a minute for a thousand tabs; this takes under a second. A window that is still open and
+  cannot be read whole (a tab closed between two of the calls) makes the listing no answer, because a
+  list with a window missing reads like the window's tabs having been closed.
 """
 from __future__ import annotations
 
@@ -68,12 +70,18 @@ def osa(script: str, timeout: float = 30, *, env: Mapping[str, str] | None = Non
     return r.returncode, (r.stdout if r.returncode == 0 else r.stderr).strip()
 
 
+#: the line a listing ends with when a window that is still open could not be read whole
+CUT = "listing cut"
+
+
 def _list_script(app: str, window: str | None = None) -> str:
     target = f"{{window id {window}}}" if window else "(get windows)"
     return f'''set sep to character id 9
 set out to ""
+set cut to false
 tell application "{app}"
   repeat with w in {target}
+    set wid to ""
     try
       set wid to id of w as text
       set ids to id of tabs of w
@@ -82,15 +90,24 @@ tell application "{app}"
       repeat with i from 1 to count of ids
         set out to out & wid & sep & ((item i of ids) as text) & sep & (item i of urls) & sep & (item i of titles) & linefeed
       end repeat
+    on error
+      -- a window closed while it was read is gone; any other failure leaves the listing short
+      if wid is "" then
+        set cut to true
+      else if exists window id (wid as integer) then
+        set cut to true
+      end if
     end try
   end repeat
 end tell
+if cut then set out to out & "{CUT}" & linefeed
 return out'''
 
 
 def parse_tabs(raw: str | None) -> list[dict] | None:
-    """Pure. The listing's lines as {"window", "tab", "url", "title"}; None for no answer."""
-    if raw is None:
+    """Pure. The listing's lines as {"window", "tab", "url", "title"}; None for no answer and for a listing
+    that could not read an open window whole."""
+    if raw is None or CUT in raw.splitlines():
         return None
     out = []
     for line in raw.splitlines():
@@ -103,7 +120,8 @@ def parse_tabs(raw: str | None) -> list[dict] | None:
 
 def list_tabs(app: str = APP, window: str | None = None, *, timeout: float = 30,
               env: Mapping[str, str] | None = None) -> list[dict] | None:
-    """Every tab of the browser (or of one window). None when the browser did not answer."""
+    """Every tab of the browser (or of one window). None when the browser did not answer, or a window
+    that is still open could not be read whole."""
     rc, out = osa(_list_script(app, window), timeout, env=env)
     return parse_tabs(out) if rc == 0 else None
 
@@ -334,7 +352,8 @@ def running(app: str = APP, *, env: Mapping[str, str] | None = None) -> bool | N
                            env=env)
     except (OSError, subprocess.TimeoutExpired):
         return None
-    return r.returncode == 0
+    # pgrep answers 0 for found and 1 for not found, any other code means it could not look
+    return r.returncode == 0 if r.returncode in (0, 1) else None
 
 
 #: where the browser keeps its profiles, for continue_where_left_off
