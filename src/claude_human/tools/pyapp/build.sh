@@ -66,8 +66,18 @@ if [ "$IDENTITY" = auto ]; then
   if [ -z "$IDENTITY" ]; then
     echo "warning: no Apple Development identity found, signing ad-hoc (a grant will not survive a rebuild)" >&2
     IDENTITY="-"
+    NONE_FOUND=1
   fi
 fi
+
+# An app signed with a certificate keeps the permissions macOS gave it only while the next build is signed with
+# one too. A keychain that cannot be read (from a launch agent, say) looks the same as one with no identity, so
+# such an app is kept rather than built again ad-hoc. CLAUDE_HUMAN_IDENTITY=- asks for that on purpose.
+keep_signed() {
+  [ -n "${NONE_FOUND:-}" ] && codesign -dvv "$APP" 2>&1 | grep '^Authority=' >/dev/null || return 0
+  echo "kept $APP as it is: it is signed with a certificate and none can be read now, so building it again would take away the permissions it holds" >&2
+  exit 3
+}
 
 xml_escape() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
 
@@ -117,6 +127,7 @@ current() {
 }
 
 if ! current; then
+  keep_signed
   rm -rf "$APP"
   mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
   cp "$SRC" "$EXE"

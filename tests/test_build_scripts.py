@@ -122,3 +122,35 @@ def test_python_app_never_shares_the_launchers_uuid(tmp_path):
     assert _macho_uuid(one) == launcher
     build("one.app", "org.example.one")
     assert _macho_uuid(one) != launcher
+
+
+@pytest.mark.parametrize("signed_by, identity, kept", [
+    ("Authority=Apple Development: Example (ABCDE12345)", None, True),   # a keychain nobody can read now
+    ("Signature=adhoc", None, False),                                    # nothing to lose
+    ("Authority=Apple Development: Example (ABCDE12345)", "-", False),   # asked for on purpose
+])
+@pytest.mark.parametrize("script", [PYAPP, SCRIPTS[0]], ids=["pyapp", "sckshot"])
+def test_an_app_signed_with_a_certificate_is_not_replaced_by_an_ad_hoc_one(tmp_path, script, signed_by, identity, kept):
+    stubs = tmp_path / "bin"
+    stubs.mkdir()
+    for name, body in {"security": "exit 0", "swiftc": "exit 9", "otool": "exit 9", "install_name_tool": "exit 9",
+                       "codesign": f'case "$*" in *-dvv*) echo "{signed_by}" >&2; exit 0 ;; *) exit 9 ;; esac'}.items():
+        (stubs / name).write_text(f"#!/bin/bash\n{body}\n")
+        (stubs / name).chmod(0o755)
+    base = tmp_path / "python" / "Resources" / "Python.app" / "Contents" / "MacOS"
+    base.mkdir(parents=True)
+    (base / "Python").write_text("the launcher")
+    (base / "Python").chmod(0o755)
+    (stubs / "python3").write_text(f'#!/bin/bash\necho "{tmp_path / "python"}"\n')
+    (stubs / "python3").chmod(0o755)
+    app = tmp_path / "Agent.app"
+    app.mkdir()
+    (app / "mine").write_text("the app in place")
+    env = {"PATH": f"{stubs}:/usr/bin:/bin", "HOME": str(tmp_path), "CLAUDE_HUMAN_BUNDLE_ID": "org.example.agent",
+           "CLAUDE_HUMAN_PYTHON": str(stubs / "python3")}
+    if identity:
+        env["CLAUDE_HUMAN_IDENTITY"] = identity
+    r = subprocess.run(["bash", str(script), str(app)], env=env, capture_output=True, text=True)
+    assert (r.returncode == 3 and "kept" in r.stderr) == kept, (r.returncode, r.stderr)
+    if kept:
+        assert (app / "mine").read_text() == "the app in place"

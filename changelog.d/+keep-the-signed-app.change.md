@@ -1,0 +1,1 @@
+Building `sckshot.app` or a Python app no longer replaces one signed with a certificate by one signed ad-hoc when the keychain gives no certificate, since macOS would then take away the permissions the app holds. The app in place is kept and the build exits with 3.
