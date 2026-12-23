@@ -1,5 +1,6 @@
 """Process facts: alive, the peer of a connection, parents, and memory footprint."""
 import os
+import subprocess
 import sys
 
 import pytest
@@ -31,7 +32,6 @@ def test_ancestors_walk_up_and_stop_at_a_loop():
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="libproc is macOS")
 def test_parents_is_the_whole_table_with_no_process_started(monkeypatch):
-    import subprocess
     child = subprocess.Popen(["/bin/sleep", "30"])
     try:
         from_ps = {int(a): int(b) for a, b in (ln.split() for ln in subprocess.run(
@@ -67,7 +67,6 @@ def test_footprint_of_this_process():
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="proc_pidinfo is macOS")
 def test_started_at_tells_a_process_from_a_later_one():
-    import subprocess
     import time
     me = process.started_at(os.getpid())
     assert me is not None and me <= time.time()
@@ -147,3 +146,38 @@ def test_environment_of_is_empty_when_ps_cannot_read_it():
         raise OSError("no ps")
     assert process.environment_of(1, ["TMUX_PANE"], run=boom) == {}
     assert process.environment_of(1, [], run=lambda *a, **k: None) == {}
+
+
+def _procargs(count, *parts):
+    return count.to_bytes(4, sys.byteorder) + b"/usr/bin/thing\0\0\0\0" + b"\0".join(parts) + b"\0"
+
+
+def test_arguments_are_read_from_the_kernels_answer_and_the_environment_is_not():
+    raw = _procargs(3, b"thing", b"--name=caf\xc3\xa9", b"two words", b"TOKEN=abc")
+    assert process.parse_arguments(raw) == ["thing", "--name=caf\u00e9", "two words"]
+    # an empty argument between two others keeps its place
+    assert process.parse_arguments(_procargs(3, b"thing", b"", b"x", b"A=1")) == ["thing", "", "x"]
+    assert process.parse_arguments(b"") is None
+    assert process.parse_arguments((3).to_bytes(4, sys.byteorder) + b"no end") is None
+
+
+def test_arguments_of_a_process_that_cannot_be_read_are_none():
+    assert process.arguments(1, sysctl=lambda name, size: None) is None
+    asked = []
+
+    def answer(name, size):
+        asked.append((name, size))
+        return (4096).to_bytes(4, sys.byteorder) if len(name) == 2 else None
+    assert process.arguments(77, sysctl=answer) is None
+    assert asked == [([1, 8], 4), ([1, 49, 77], 4096)]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="the arguments are read from the macOS kernel")
+def test_arguments_of_a_real_process_and_of_one_that_ended():
+    p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", "--mark=a b"])
+    try:
+        assert process.arguments(p.pid)[-2:] == ["import time; time.sleep(60)", "--mark=a b"]
+    finally:
+        p.kill()
+        p.wait()
+    assert process.arguments(p.pid) is None

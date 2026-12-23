@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import signal
+import uuid
 from collections.abc import Callable
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -40,36 +41,56 @@ def _playwright():
     return sync_playwright
 
 
-def _under(me: int, table: Callable[[], dict]) -> set[int]:
-    """The processes this one started, and theirs in turn, or none when the list cannot be read."""
-    try:
-        rows = table()
-    except (OSError, AttributeError):   # no such list on this system
-        return set()
-    found, more = set(), {me}
+def _under(top: int, rows: dict) -> set[int]:
+    """The processes `top` started, and theirs in turn."""
+    found, more = set(), {top}
     while more:
         more = {pid for pid, row in rows.items() if row["ppid"] in more} - found
         found |= more
     return found
 
 
-def _end(before: set[int], *, me: int | None = None, table=process.parents, kill=os.kill) -> list[int]:
-    """End the browser this call started: every process under this one that `before` did not hold and whose
-    parent is new as well (the driver Playwright starts is the parent, and it stays to close the session).
+def _marked(pids: set[int], mark: str, *, arguments=process.arguments) -> set[int]:
+    """Those of `pids` that were started with `mark` in their arguments. One whose arguments cannot be read is
+    left out, so it is not ended.
+
+    ⛔ Read from the kernel, never with `ps`: on a busy Mac `ps` did not answer in 10 seconds, so nothing was
+    ended and every picture waited its half minute again."""
+    return {pid for pid in pids if any(mark in a for a in arguments(pid) or ())}
+
+
+def _end(mark: str, *, me: int | None = None, table: Callable[[], dict] = process.parents, marked=_marked,
+         kill=os.kill) -> list[int]:
+    """End the browser that was started with `mark` in its arguments, and what it started. Every other process
+    of this program is left alone, another picture's browser included.
 
     ⛔ Headless Chromium on macOS can go on running after it was told to close. Playwright waits 30 seconds for
     it and only then ends it, so each picture took half a minute after it was already written."""
-    new = _under(me or os.getpid(), table) - before
-    rows = table() if new else {}
+    try:
+        rows = table()
+    except (OSError, AttributeError):   # no such list on this system
+        return []
+    under = _under(me or os.getpid(), rows)
+    browser = marked(under, mark) if under else set()
     ended = []
-    for pid in sorted(new):
-        if rows.get(pid, {}).get("ppid") in new:
-            try:
-                kill(pid, signal.SIGKILL)
-                ended.append(pid)
-            except (ProcessLookupError, PermissionError):
-                pass
+    for pid in sorted(browser.union(*(_under(top, rows) for top in browser))):
+        try:
+            kill(pid, signal.SIGKILL)
+            ended.append(pid)
+        except (ProcessLookupError, PermissionError):
+            pass
     return ended
+
+
+def _started(p, mark: str):
+    """Playwright's Chromium, started with `mark` in its arguments (it passes over an argument it does not know)."""
+    try:
+        return p.chromium.launch(args=[f"--{mark}"])
+    except Exception as e:
+        if "Executable doesn't exist" in str(e):
+            raise RuntimeError("Playwright is installed and its browser is not. Install it with: playwright "
+                               "install chromium. Nothing was installed by this call") from e
+        raise RuntimeError(f"the browser did not start: {str(e).splitlines()[0]}") from e
 
 
 def take(page: str, out: str, *, width: int = 390, height: int = 844, whole: bool = True, scale: float = 2.0,
@@ -86,9 +107,9 @@ def take(page: str, out: str, *, width: int = 390, height: int = 844, whole: boo
     if not out.lower().endswith(".png"):
         raise ValueError("the picture is a PNG, so give it a name that ends in .png")
     url, to = address(page), Path(out).expanduser()
-    before = _under(os.getpid(), process.parents)
+    mark = f"page-picture-{uuid.uuid4().hex}"
     with (playwright or _playwright())() as p:
-        b = p.chromium.launch()
+        b = _started(p, mark)
         try:
             tab = b.new_context(viewport={"width": width, "height": height}, device_scale_factor=scale,
                                 color_scheme="dark" if dark else "light").new_page()
@@ -101,11 +122,11 @@ def take(page: str, out: str, *, width: int = 390, height: int = 844, whole: boo
                 raise RuntimeError(f"{page} could not be opened: {str(e).splitlines()[0]}") from e
             wide, tall = tab.evaluate("[document.documentElement.scrollWidth, document.documentElement.scrollHeight]")
             shown = min(max(tall, height), TALLEST) if whole else height
-            if shown != height:
-                tab.set_viewport_size({"width": width, "height": shown})
-            tab.screenshot(path=str(to))
+            # ⛔ the screen keeps its height while the whole page is drawn: a taller one would stretch every block
+            # that is sized by the screen (100vh), and push what comes after it out of the picture
+            tab.screenshot(path=str(to), full_page=whole, clip={"x": 0, "y": 0, "width": width, "height": shown})
         finally:
-            _end(before)
+            _end(mark)
             b.close()
     return {"path": str(to), "width": width, "height": shown, "cut": bool(whole and tall > TALLEST),
             "wide": wide if wide > width else None}

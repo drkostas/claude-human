@@ -45,22 +45,34 @@ def _status(text: str) -> int:
         return 0
 
 
-def _load(url: str, window: str | None, timeout: float, app: str, run) -> tuple[int, str | None, str]:
-    """(status, window, why) of one page load. A page that never answered is -1."""
+def _window(app: str, open_window=None) -> str:
+    """The one window the pages are read in. It is made before the first page is asked for, because a load that
+    never answers gives no window back, and each new try would then open one more that nobody closes."""
+    window, _ = (open_window or brave.new_window)(app)
+    if window is None:
+        if holder := brave.blocked_by(app):
+            raise brave.Blocked(f"{holder} is open and holds the browser, so no window could be made for the pages")
+        raise RuntimeError("the browser made no window to read the pages in")
+    return str(window)
+
+
+def _load(url: str, window: str, timeout: float, app: str, run) -> tuple[int, str]:
+    """(status, why) of one page load. A page that never answered is -1."""
     try:
         out = run(url, STATUS_JS, timeout=timeout, keep_open=True, window=window, app=app)
     except TimeoutError as e:
-        return -1, window, str(e)
+        return -1, str(e)
     status = _status(out["result"])
-    return status, str(out["window"]), "the browser shows its own error page" if status == -1 else f"HTTP {status}"
+    return status, "the browser shows its own error page" if status == -1 else f"HTTP {status}"
 
 
 def read(urls: Iterable[str], code: str, *, pace: float = 5.0, back_off: float = 60.0, tries: int = 5,
          timeout: float = 40.0, app: str = brave.APP, run: Callable[..., dict] = brave.run,
-         close: Callable[..., object] = brave.close_window, sleep=time.sleep, clock=time.monotonic,
+         open_window: Callable[..., tuple] | None = None, close: Callable[..., object] = brave.close_window,
+         sleep=time.sleep, clock=time.monotonic,
          say: Callable[[str], None] | None = None) -> Iterator[dict]:
     """Run `code` on each address in turn and yield {"url", "status", "result"}, in one window that is
-    opened for the first page and closed at the end, however the reading ends.
+    made before the first page and closed at the end, however the reading ends.
 
     Two page loads start at least `pace` seconds apart. A page answered with one of SLOW_DOWN is asked for
     again after `back_off` seconds, then twice as long, at most LONGEST_WAIT, and after `tries` attempts
@@ -74,12 +86,13 @@ def read(urls: Iterable[str], code: str, *, pace: float = 5.0, back_off: float =
     window, started = None, None
     try:
         for url in urls:
+            window = window or _window(app, open_window)
             wait = back_off
             for attempt in range(1, tries + 1):
                 if started is not None and (left := started + pace - clock()) > 0:
                     sleep(left)
                 started = clock()
-                status, window, why = _load(url, window, timeout, app, run)
+                status, why = _load(url, window, timeout, app, run)
                 if status not in SLOW_DOWN:
                     break
                 if attempt == tries:

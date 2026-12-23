@@ -1127,7 +1127,7 @@ def _run_within(url, code, wait_for, timeout, keep_open, window, key, app, state
                     _refuse_if_gone(window, app)
             mark = _mark_document(window, app) if before is not None and before != url else None
             osa(f'tell application "{app}" to set URL of active tab of (first window whose id is '
-                f'{window}) to "{url}"')
+                f'{window}) to "{_quoted(url)}"')
             _await_new_document(window, app, before, url, blocker, timeout, mark=mark)
         error, checked = None, False
         while True:
