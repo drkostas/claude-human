@@ -164,6 +164,57 @@ def test_a_cli_call_left_by_a_killed_holder_is_waited_for_and_then_ended(tmp_pat
     lock.release(held)
 
 
+@pytest.mark.parametrize("answers", ["yes", "never"])
+def test_a_call_named_late_by_its_holder_is_still_waited_for(monkeypatch, tmp_path, answers):
+    """A holder names its call in the lock only after the call has started, and on a busy machine that
+    was seconds later. The call's start then lay over two seconds before the time in the lock, so the
+    next act took it for some other process and went on beside it."""
+    lock = SessionLock(tmp_path / "cli.lock", poll_s=0.05, orphan_grace_s=0.2)
+    real = subprocess.Popen
+    call = real(["/bin/sleep", "60"])
+    try:
+        class Late:
+            pid, returncode = call.pid, 0
+
+            def __init__(self, *a, **k):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def communicate(self, *a, **k):
+                left.update(lock.holder())
+                return "", ""
+
+        left, began = {}, time.time()
+        clock = iter([began, began + 4])            # before the call was started, and when it could be named
+        held, _why = lock.take("doomed", 5)
+        with monkeypatch.context() as m:
+            m.setattr(session_lock.subprocess, "Popen", Late)
+            m.setattr(session_lock.time, "time", lambda: next(clock, began + 4))
+            lock.run(["cli"], timeout=1)
+        lock.release(held)
+        assert left["child_pid"] == call.pid and left["child_started"] - left["child_after"] == 4
+        assert lock._still_running(call.pid, left["child_started"], left["child_after"])
+        assert not lock._still_running(call.pid, left["child_started"] + 60, left["child_after"] + 60)
+        left["child_until"] = time.time() + 0.6     # its own timeout, a moment away
+        if answers == "never":
+            monkeypatch.setattr(lock, "_started_at", lambda pid: None)
+        t = time.monotonic()
+        lock._orphan(left)
+        assert time.monotonic() - t > 0.5           # waited for the call's own timeout
+        if answers == "yes":
+            assert call.wait(5) == -signal.SIGTERM  # and then ended it
+        else:
+            assert call.poll() is None              # what cannot be told from the call is never ended
+    finally:
+        call.kill()
+        call.wait()
+
+
 def _zombie(pid):
     r = subprocess.run(["/bin/ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True)
     return r.stdout.strip().startswith("Z") or not r.stdout.strip()
@@ -309,7 +360,10 @@ def test_a_start_time_in_the_hour_the_clocks_repeat_matches_either_reading(monke
         assert not lock._still_running(4242, summer - 10) and not lock._still_running(4242, winter + 10)
         monkeypatch.setattr(session_lock.subprocess, "run",
                             lambda *a, **k: subprocess.CompletedProcess(a, 1, "", "no such process"))
-        assert lock._started_at(4242) == () and not lock._still_running(4242, summer)
+        assert lock._started_at(4242) == () and lock._still_running(4242, summer) is False
+        monkeypatch.setattr(session_lock.subprocess, "run",
+                            lambda *a, **k: (_ for _ in ()).throw(subprocess.TimeoutExpired("ps", 5)))
+        assert lock._started_at(4242) is None and lock._still_running(4242, summer) is None
     finally:
         if old_tz is None:
             os.environ.pop("TZ", None)

@@ -1,0 +1,1 @@
+`session_lock` waits for a dead holder's running call also when the holder named it late. On a busy machine a call was named seconds after it started, was taken for some other process, and the next session opened beside it. The lock now records the time before the call too, and a call `ps` cannot answer for is waited for and never ended.
