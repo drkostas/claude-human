@@ -1,0 +1,1 @@
+`page_file.read` reads one file through a page that can reach it, such as a statement behind a sign-in, and checks it by its length and SHA-256. A file that does not begin with the bytes the caller expects is not read back, and the answer says what came instead. It also reads the PDF that a tab shows.

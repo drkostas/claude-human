@@ -29,13 +29,14 @@ and never returned.
 """
 from __future__ import annotations
 
-import base64
 import datetime as dt
-import hashlib
 import json
 import re
 import secrets
 import time
+
+from claude_human import page_file
+from claude_human.page_file import load
 
 #: the only data calls the scripts make, all of them reads
 READ_CALLS = ("lcxiM", "EzkLib", "fDcn4b", "VrseUb")
@@ -46,8 +47,8 @@ MAX_BYTES = 256 * 1024 * 1024
 #: the most items a search returns, and the most result pages it reads (a page holds up to 300)
 MAX_ITEMS, MAX_PAGES = 500, 20
 
-#: the base64 a single chunk call returns (a browser's automation answers in one string)
-CHUNK = 256 * 1024
+#: the bytes one chunk call returns as base64, the size page_file reads with (a browser's automation answers in one string)
+CHUNK = page_file.CHUNK
 
 #: what each failure means, for a caller to say in words
 WHY = {
@@ -202,13 +203,6 @@ def clear_js(token: str) -> str:
     return _fill(_CLEAR, {"__GP_TOKEN__": _token(token)})
 
 
-def _load(raw):
-    try:
-        return json.loads(raw) if isinstance(raw, str) else None
-    except ValueError:
-        return None
-
-
 def taken_at(item: dict) -> str | None:
     """When the item was taken, as an ISO 8601 time in the zone it was taken in."""
     ms = item.get("taken_ms")
@@ -233,10 +227,10 @@ def _public(item: dict) -> dict:
 
 def _wait(js, token: str, wait_s: float, step_s: float, sleep, clock) -> dict:
     end = clock() + wait_s
-    got = _load(js(poll_js(token))) or {}
+    got = load(js(poll_js(token))) or {}
     while got.get("state") in ("running", None) and clock() < end:
         sleep(step_s)
-        got = _load(js(poll_js(token))) or {}
+        got = load(js(poll_js(token))) or {}
     return got
 
 
@@ -275,7 +269,7 @@ def search(js, start, end, *, words: str | None = None, max_items: int = MAX_ITE
     A timeout of a date listing carries `pages` and `reached`, the time the listing had read back to."""
     zone = start.tzinfo if isinstance(start, dt.datetime) else dt.timezone.utc
     token = secrets.token_hex(8)
-    started = _load(js(search_js(token, start, end, words=words, max_items=max_items, max_pages=max_pages)))
+    started = load(js(search_js(token, start, end, words=words, max_items=max_items, max_pages=max_pages)))
     if not (started or {}).get("started"):
         return {"ok": False, "why": "no_answer", "said": WHY["no_answer"]}
     try:
@@ -297,7 +291,7 @@ def fetch(js, media_id: str, *, max_bytes: int = MAX_BYTES, wait_s: float = 120.
     {"ok": False, "why": <a WHY key>, "said": <its words>, ...}. The file is dropped from the page
     whatever happens."""
     token = secrets.token_hex(8)
-    started = _load(js(fetch_js(token, media_id, max_bytes=max_bytes)))
+    started = load(js(fetch_js(token, media_id, max_bytes=max_bytes)))
     if not (started or {}).get("started"):
         return {"ok": False, "why": "no_answer", "said": WHY["no_answer"]}
     try:
@@ -307,14 +301,9 @@ def fetch(js, media_id: str, *, max_bytes: int = MAX_BYTES, wait_s: float = 120.
         raw = got.get("meta") or {}
         meta = {**_public(raw), "sha256": raw.get("sha256")}
         length = int(got.get("length") or 0)
-        parts = []
-        for offset in range(0, length, chunk):
-            part = _load(js(chunk_js(token, offset, chunk)))
-            if not isinstance(part, str):
-                return {"ok": False, "why": "read_back", "said": WHY["read_back"], "meta": meta}
-            parts.append(base64.b64decode(part))
-        data = b"".join(parts)
-        if len(data) != length or not meta["sha256"] or hashlib.sha256(data).hexdigest() != meta["sha256"]:
+        data = page_file.gather(js, lambda at, size: chunk_js(token, at, size), length,
+                                bytes.fromhex(meta["sha256"] or ""), chunk=chunk)
+        if data is None:
             return {"ok": False, "why": "read_back", "said": WHY["read_back"], "meta": meta}
         return {"ok": True, "data": data, "meta": meta}
     finally:

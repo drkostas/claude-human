@@ -156,6 +156,14 @@ def test_a_file_read_back_in_many_chunks_is_whole(tab):
     assert sum("subarray(OFFSET" in c or ".subarray(" in c for c in tab.calls) >= 7, "read in parts"
 
 
+def test_a_file_of_400_kb_is_read_back_in_one_call(tab):
+    text = "".join(chr(65 + i % 26) for i in range(400_000))
+    tab.add(f"false_{GROUP}@g.us_3EB0EEEEEEEEEEEEEEEE17", type="document", name="half.txt", text=text, t=1)
+    got = wm.fetch(tab, GROUP, message_id="3EB0EEEEEEEEEEEEEEEE17", step_s=0.01, wait_s=20)
+    assert got["ok"] and got["data"] == text.encode()
+    assert sum(".subarray(" in c and "btoa" in c for c in tab.calls) == 1
+
+
 def test_a_file_that_fails_its_mac_is_not_decrypted(tab):
     tab.add(f"false_{GROUP}@g.us_3EB0FFFFFFFFFFFFFFFF08", type="document", name="m.pdf", text="secret", t=1, tamper=True)
     got = _fetch(tab, GROUP, message_id="3EB0FFFFFFFFFFFFFFFF08")

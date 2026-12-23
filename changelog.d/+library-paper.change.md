@@ -1,0 +1,1 @@
+`claude-human library-paper DOI --out DIR --proxy ADDRESS` saves the PDF of one scientific paper through the library the person belongs to, in their own browser, with nothing clicked. When the publisher wants to check that a person is there, it answers `bot_check`, leaves the window open for that step, and goes on in the same window when it is called again with `--window`.

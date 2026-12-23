@@ -212,6 +212,27 @@ claude-human brave profiles                                            # Default
 claude-human brave https://example.org/ read.js --profile "Profile 1"  # in that profile's window
 ```
 
+## A paper from the person's library
+
+```bash
+claude-human library-paper 10.1000/example --out /path/to/folder \
+    --proxy 'https://proxy.library.example.edu/login?url='
+```
+
+A university library gives its members the papers it pays for through a proxy, and the person's own browser is
+already signed in to it. `library-paper` opens the paper there in a window of its own, reads the PDF through the
+page and closes the window. Nothing is clicked, and the answer is JSON.
+
+Some publishers check that a person is there before they give the PDF. This never tries to pass such a check. It
+answers `bot_check`, exits 3 and leaves the window open, so that a person can do that one step. Then the same
+command with `--window ID` goes on in that window and saves the file. Without the library's sign-in it answers
+`sign_in`, and when the library has no such paper `no_pdf`.
+
+Try a free copy first, and use this for one paper that a person needs. A library's contracts forbid collecting many.
+
+The part that reads a file through a page is `page_file.read`, and it works for any file behind a sign-in (a
+statement, a ticket) on a site where a script can run in the page.
+
 ## A saved login, and a tap on a phone
 
 ```bash

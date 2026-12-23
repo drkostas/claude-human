@@ -79,6 +79,9 @@ def build_parser() -> argparse.ArgumentParser:
                                  "(brave --tab-url PART JS_FILE), whether it has a saved login (brave has-login SITE), or put files into a page's "
                                  "file input (brave upload WINDOW SELECTOR FILE...)")
 
+    sub.add_parser("library-paper", help="save the PDF of one scientific paper through the person's library, in their "
+                                         "own browser (library-paper DOI --out FOLDER [--proxy ADDRESS] [--window ID])")
+
     pg = sub.add_parser("page-picture", help="draw a web page or a local HTML file into a PNG at a phone's width, with "
                                              "no window and none of the person's sign-ins (needs the pdf extra)")
     pg.add_argument("page", help="an HTML file, or an http(s) address")
@@ -384,6 +387,9 @@ def main(argv: list[str] | None = None) -> int:
         # its own arguments, passed through as brave.main reads them
         from claude_human import brave   # noqa: PLC0415
         return brave.main(argv[1:])
+    if argv[:1] == ["library-paper"]:
+        from claude_human import library_paper   # noqa: PLC0415
+        return library_paper.main(argv[1:])
     # `task open ... -- CMD ARGS` carries the verify command as separate arguments, so it is never
     # a shell string. Everything after the first -- is that command.
     verify: list[str] = []
