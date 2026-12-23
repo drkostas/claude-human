@@ -1,0 +1,1 @@
+`process_alive` answers False for a process that has ended and that its parent never collected. A signal still finds such a process, so it counted as running for as long as its parent lived, and a lock it held was taken by nobody. The keeper of the browser asks through the same check.
