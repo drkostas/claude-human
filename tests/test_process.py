@@ -12,6 +12,38 @@ def test_alive_dead_and_unknown():
     assert process.process_alive(None) is None
     assert process.process_alive("not a pid") is None
     assert process.process_alive(2 ** 22 + 12345) is False
+    assert process.process_alive(1) is True, "another user's process"
+    for nothing in ("", 0, -1, -os.getpgrp(), 2 ** 80):         # 0 and below are groups of processes
+        assert process.process_alive(nothing) is None, nothing
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="libproc is macOS")
+def test_one_that_ended_and_was_not_collected_is_not_alive(monkeypatch):
+    """A signal of 0 answers for it as long as its parent lives, so whatever it held stayed held by nobody."""
+    import subprocess
+
+    from claude_human import brave
+    ended = subprocess.Popen([sys.executable, "-c", ""])
+    try:
+        os.waitid(os.P_PID, ended.pid, os.WEXITED | os.WNOWAIT)         # waits for the end and leaves it there
+        os.kill(ended.pid, 0)
+        assert process.process_alive(ended.pid) is False
+        assert brave.Processes.alive(None, ended.pid) is False and brave.Processes.alive(None, os.getpid()) is True
+        monkeypatch.setattr(process, "_proc", lambda: None)             # nothing to ask, so it counts as running
+        assert process.process_alive(ended.pid) is True
+    finally:
+        ended.wait()
+    assert process.process_alive(ended.pid) is False
+
+
+def test_no_module_asks_by_the_signal_alone():
+    """One place asks whether a process runs. A second copy of the question would forget the ended one again."""
+    import re
+    from pathlib import Path
+    src = Path(process.__file__).parent
+    asks = {str(f.relative_to(src)): n for f in sorted(src.rglob("*.py"))
+            if (n := len(re.findall(r"os\.kill\([^\n]*,\s*0\)", f.read_text(encoding="utf-8"))))}
+    assert asks == {"process.py": 1}, asks
 
 
 def test_peer_is_the_one_other_process_on_the_connection():

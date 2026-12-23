@@ -1,7 +1,8 @@
 """Facts about processes on a Mac, each read one way, and "cannot tell" kept apart from "no".
 
 - `process_alive(pid)`: True, False, or None when it cannot be told. A process owned by another user
-  answers True (the signal is refused, so the process exists).
+  answers True (the signal is refused, so the process exists). One that has ended and that its parent has
+  not collected answers False: it runs no more, though a signal still finds it.
 - `peer_pid(host, port)`: the process at the other end of a local TCP connection whose far end is
   host:port, such as the client of a request a server is answering.
 - `listening(sudo=False)`: every TCP port a process listens on, with the process and the address it
@@ -34,14 +35,27 @@ def process_alive(pid: int | None) -> bool | None:
     if pid is None:
         return None
     try:
+        if int(pid) <= 0:            # 0 and below name groups of processes, and the caller is in one of them
+            return None
         os.kill(int(pid), 0)
     except ProcessLookupError:
         return False
     except PermissionError:          # another user's process: it exists
-        return True
-    except (OSError, ValueError, TypeError):
+        pass
+    except (OSError, ValueError, TypeError, OverflowError):
         return None
-    return True
+    return not _ended(int(pid))
+
+
+def _ended(pid: int) -> bool:
+    """Whether `pid` has ended and waits for its parent to collect it. A parent that never does keeps it so for days,
+    and a signal of 0 answers for it all that time. False when that cannot be read, off a Mac for one."""
+    try:
+        info = (ctypes.c_uint32 * 16)()                         # struct proc_bsdshortinfo: pid, parent, group, status, ...
+        n = _proc().proc_pidinfo(pid, 13, ctypes.c_uint64(1), info, 64)     # PROC_PIDT_SHORTBSDINFO, ended ones included
+    except Exception:  # noqa: BLE001 - not a Mac, or no libproc
+        return False
+    return n == 64 and info[0] == pid and info[3] == 5          # SZOMB
 
 
 def peer_pid(host: str, port: int, *, run=subprocess.run) -> int | None:
@@ -140,6 +154,14 @@ class _RusageInfoV2(ctypes.Structure):
 _libproc = None
 
 
+def _proc():
+    """libproc, loaded once."""
+    global _libproc
+    if _libproc is None:
+        _libproc = ctypes.CDLL(ctypes.util.find_library("proc") or "/usr/lib/libproc.dylib")
+    return _libproc
+
+
 def environment_of(pid: int, names, *, run=subprocess.run) -> dict[str, str]:
     """The values of the environment variables `names` in process `pid`'s own environment, as
     one `ps -E` lists them, for the ones it has; {} when the process cannot be read.
@@ -168,11 +190,8 @@ def environment_of(pid: int, names, *, run=subprocess.run) -> dict[str, str]:
 
 def footprint_gb(pid: int) -> float | None:
     """A process's memory footprint in GB, or None for a process that is gone or another user's."""
-    global _libproc
-    if _libproc is None:
-        _libproc = ctypes.CDLL(ctypes.util.find_library("proc") or "/usr/lib/libproc.dylib")
     info = _RusageInfoV2()
-    if _libproc.proc_pid_rusage(int(pid), 2, ctypes.byref(info)) != 0:     # RUSAGE_INFO_V2
+    if _proc().proc_pid_rusage(int(pid), 2, ctypes.byref(info)) != 0:     # RUSAGE_INFO_V2
         return None
     return info.ri_phys_footprint / 1024 ** 3
 
@@ -197,7 +216,6 @@ def started_at(pid) -> float | None:
     same second still differ, and the hour the clocks go back changes nothing (`ps -o lstart` prints
     local time to the second).
     """
-    global _libproc
     try:
         pid = int(pid)
     except (TypeError, ValueError):
@@ -205,10 +223,8 @@ def started_at(pid) -> float | None:
     if pid <= 0:
         return None
     try:
-        if _libproc is None:
-            _libproc = ctypes.CDLL(ctypes.util.find_library("proc") or "/usr/lib/libproc.dylib")
         info = _BsdInfo()
-        n = _libproc.proc_pidinfo(pid, 3, ctypes.c_uint64(0), ctypes.byref(info), ctypes.sizeof(info))  # PROC_PIDTBSDINFO
+        n = _proc().proc_pidinfo(pid, 3, ctypes.c_uint64(0), ctypes.byref(info), ctypes.sizeof(info))  # PROC_PIDTBSDINFO
     except Exception:  # noqa: BLE001 - not a Mac, or no libproc
         return None
     if n != ctypes.sizeof(info) or info.pbi_pid != pid:
@@ -218,12 +234,9 @@ def started_at(pid) -> float | None:
 
 def executable_of(pid: int) -> str | None:
     """The path of a process's executable, or None for a process that is gone or cannot be read."""
-    global _libproc
-    if _libproc is None:
-        _libproc = ctypes.CDLL(ctypes.util.find_library("proc") or "/usr/lib/libproc.dylib")
     buf = ctypes.create_string_buffer(4096)                     # PROC_PIDPATHINFO_MAXSIZE
     try:
-        n = _libproc.proc_pidpath(int(pid), buf, ctypes.sizeof(buf))
+        n = _proc().proc_pidpath(int(pid), buf, ctypes.sizeof(buf))
     except Exception:  # noqa: BLE001
         return None
     return buf.value.decode("utf-8", "replace") if n > 0 else None

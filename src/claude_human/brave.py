@@ -31,6 +31,8 @@ import time
 from collections.abc import Mapping
 from pathlib import Path
 
+from .process import process_alive
+
 APP = "Brave Browser"
 STATE = Path(os.environ.get("CLAUDE_HUMAN_STATE", "~/.local/state/claude-human")).expanduser() / "brave"
 YABAI = "/opt/homebrew/bin/yabai"
@@ -427,11 +429,7 @@ class Processes:
         os.kill(pid, sig)
 
     def alive(self, pid: int) -> bool:
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return False
-        return True
+        return process_alive(pid) is not False
 
     def open(self) -> bool:
         named = startup_profile(self.root)

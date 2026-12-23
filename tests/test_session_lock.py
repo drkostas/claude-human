@@ -20,7 +20,7 @@ from claude_human.session_lock import Busy, SessionError, SessionLock
 
 SRC = str(Path(__file__).resolve().parents[1] / "src")
 
-#: a process that takes the lock, writes when it got it, holds it, and lets go
+#: a process that takes the lock, writes when it got it, holds it for that long or until <out>.go is there, and lets go
 HOLDER = """
 import sys, time, pathlib
 sys.path.insert(0, {src!r})
@@ -33,7 +33,9 @@ if held:
     if len(sys.argv) > 6:
         lock.run(sys.argv[6:], timeout=float(hold_s))
     else:
-        time.sleep(hold_s)
+        end = time.time() + hold_s
+        while time.time() < end and not pathlib.Path(out + ".go").exists():
+            time.sleep(0.02)
     lock.release(held)
     pathlib.Path(out + ".done").write_text(str(time.time()))
 """
@@ -222,11 +224,12 @@ def _zombie(pid):
 
 def test_waiters_are_served_in_the_order_they_came(tmp_path):
     path = tmp_path / "cli.lock"
-    first, first_out = holder(tmp_path, path, "first", 1.0)
-    assert wait_for(first_out.exists)
-    second, second_out = holder(tmp_path, path, "second", 0.5)
+    first, first_out = holder(tmp_path, path, "first", 60)
+    assert wait_for(first_out.exists, 30)
+    second, second_out = holder(tmp_path, path, "second", 0.5, 30)
     queue = Path(str(path) + ".queue")
-    assert wait_for(lambda: queue.exists() and "second" in queue.read_text())
+    assert wait_for(lambda: queue.exists() and "second" in queue.read_text(), 30)
+    Path(str(first_out) + ".go").touch()                # only now, as the second may need seconds to start and line up
     lock = SessionLock(path, poll_s=0.02)
     held, why = lock.take("third", 15)
     got = time.time()
@@ -252,12 +255,15 @@ def test_a_waiter_that_went_away_does_not_hold_the_line(tmp_path):
 def test_run_names_the_cli_call_in_the_lock_while_it_runs(tmp_path):
     path = tmp_path / "cli.lock"
     cli = stand_in(tmp_path, (
-        "import json, os, sys\n"
-        f"rec = json.loads(open({str(path)!r}).readline())\n"
+        "import json, os, sys, time\n"
+        "end, rec = time.time() + 8, {}\n"            # the call is named right after it starts, so it can look too early
+        "while not rec.get('child_pid') and time.time() < end:\n"
+        "    time.sleep(0.01)\n"
+        f"    rec = json.loads(open({str(path)!r}).readline() or '{{}}')\n"
         "print(json.dumps({'mine': rec.get('child_pid') == os.getpid(), 'stdin': sys.stdin.read()}))\n"))
     lock = SessionLock(path, poll_s=0.02)
     with lock.hold("act", 1):
-        r = lock.run([cli], input="hello", timeout=10)
+        r = lock.run([cli], input="hello", timeout=30)
         assert json.loads(r.stdout) == {"mine": True, "stdin": "hello"}
         assert "child_pid" not in lock.holder()
 
