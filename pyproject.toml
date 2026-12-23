@@ -31,3 +31,18 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 claude_human = ["tools/sckshot/*.swift", "tools/sckshot/*.sh", "tools/vhid/*.cpp", "tools/vhid/*.sh", "skill/SKILL.md"]
+
+[tool.towncrier]
+# one file for each change, gathered into CHANGELOG.md when a version is released (changelog.d/README.md)
+directory = "changelog.d"
+filename = "CHANGELOG.md"
+template = "changelog.d/_template.md"
+start_string = "<!-- towncrier release notes start -->\n"
+title_format = "## {version}"
+underlines = ["", "", ""]
+wrap = false
+
+[[tool.towncrier.type]]
+directory = "change"
+name = "Changes"
+showcontent = true

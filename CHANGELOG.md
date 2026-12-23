@@ -1,5 +1,7 @@
 # Changelog
 
+<!-- towncrier release notes start -->
+
 ## Unreleased
 
 - `page_actions.write_js` and `page_actions.fill` take `composed=True`, which lets the events of a write leave the web component (shadow root) the field is in. Without it a component that listens on its own element, such as a sign-in form built from custom elements, is never told that its field was written. The default stays as it was.

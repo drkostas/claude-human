@@ -7,6 +7,7 @@ This is a public open-source package. Its users read everything in it, including
 - Keep real hostnames, IP addresses, account names, file paths and credentials out of code, tests, docs and history. Examples use `example.org`, `192.0.2.x` and `/path/to`.
 - Do not describe how any particular installation is secured or where its secrets are kept. Describe the mechanism and its safe default.
 - General mechanisms belong here, written for every user. Code that only makes sense for one installation belongs in that installation, which uses this package.
+- A change to the package adds one file to `changelog.d` (`+a-few-words.change.md`) with the line a user reads. Never write in CHANGELOG.md outside a release, because every open pull request would then conflict with the next.
 - Every pull request runs `.github/workflows/private-terms.yml`, which refuses terms that must stay out of this repository. When it fails, rewrite the places it names. It does not print the term, because the log is public too.
 
 CONTRIBUTING.md says how to run the tests.
