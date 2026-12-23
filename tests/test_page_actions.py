@@ -272,3 +272,20 @@ def test_composed_events_reach_a_listener_outside_the_web_component():
         assert heard(write % pa.write_js(**ask, composed=True)) == {"value": "v", "inside": all_four, "outside": all_four}
         assert heard(pa.fill("#x", "v", **ask)["script"])["outside"] == []
         assert heard(pa.fill("#x", "v", **ask, composed=True)["script"])["outside"] == all_four
+
+
+@needs_node
+def test_write_js_writes_a_custom_element_with_a_value_and_refuses_one_without():
+    # a page's own element: the setter of an input refuses it, and one with no value at all must fail, not look written
+    page = """
+    const native = {}; Object.defineProperty(native, 'value', {set() { throw new TypeError('Illegal invocation'); }});
+    for (const n of ['HTMLInputElement', 'HTMLTextAreaElement', 'HTMLSelectElement']) global[n] = {prototype: native};
+    const write = %s, sent = [];
+    const make = extra => Object.assign({tagName: 'X-BOX', dispatchEvent(e) { sent.push(e.type); }}, extra);
+    const plain = make({value: ''}); write(plain, 'v');
+    let refused = ''; try { write(make({}), 'v'); } catch (e) { refused = e.message; }
+    console.log(JSON.stringify({plain: plain.value, refused, sent}));
+    """ % pa.write_js()
+    r = subprocess.run([NODE, "-e", page], capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stderr
+    assert json.loads(r.stdout) == {"plain": "v", "refused": "X-BOX has no value to write", "sent": ["input", "change"]}

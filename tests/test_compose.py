@@ -122,3 +122,31 @@ def test_the_page_scripts_parse_as_async_function_bodies(tmp_path):
         f.write_text("new (async function(){}).constructor(" + json.dumps(code) + ");")
         r = subprocess.run(["node", str(f)], capture_output=True, text=True)
         assert r.returncode == 0, r.stderr
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node to run the page scripts")
+@pytest.mark.parametrize("tag", ["TEXTAREA", "INPUT", "MESSAGE-BOX"])
+def test_a_box_inside_a_web_component_tells_the_component_of_the_text_and_of_the_clearing(tag):
+    # node knows no shadow root, so this page passes an event on only when it is composed, as a browser does.
+    # MESSAGE-BOX is a custom element with a `value` of its own, which the setter of an input refuses.
+    page = """
+    global.Event = class { constructor(t, o) { this.type = t; Object.assign(this, o); } };
+    const own = () => { const p = {}; Object.defineProperty(p, 'value', {get() { return this.v; },
+      set(x) { if (Object.getPrototypeOf(this) !== p) throw new TypeError('Illegal invocation'); this.v = x; }}); return p; };
+    for (const n of ['HTMLInputElement', 'HTMLTextAreaElement', 'HTMLSelectElement']) global[n] = {prototype: own()};
+    const proto = {INPUT: HTMLInputElement.prototype, TEXTAREA: HTMLTextAreaElement.prototype}[TAG] || own();
+    const outside = [];
+    const box = Object.create(proto, {tagName: {value: TAG}, v: {value: '', writable: true}, focus: {value() {}},
+      dispatchEvent: {value(e) { if (e.bubbles && e.composed) outside.push(e.type + ':' + this.v); }}});
+    global.document = {title: 'Ada', querySelector: () => box};
+    const run = code => new (async function(){}).constructor(code)();
+    run(STAGE).then(async staged => { await run(CLEAR); console.log(JSON.stringify({staged: JSON.parse(staged), left: box.v, outside})); });
+    """
+    for name, value in (("[TAG]", f"[{json.dumps(tag)}]"), ("{value: TAG}", f"{{value: {json.dumps(tag)}}}"),
+                        ("run(STAGE)", f"run({json.dumps(compose.stage_script(SPEC, 'Hi'))})"),
+                        ("run(CLEAR)", f"run({json.dumps(compose.clear_script(SPEC))})")):
+        assert name in page
+        page = page.replace(name, value)
+    r = subprocess.run(["node", "-e", page], capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stderr
+    assert json.loads(r.stdout) == {"staged": {"typed": "Hi", "addressee": "Ada"}, "left": "", "outside": ["input:Hi", "input:"]}
