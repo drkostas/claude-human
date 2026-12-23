@@ -140,12 +140,12 @@ def _write(folder: Path, name: str, data: bytes) -> Path:
 class Window:
     """One browser window, with the few things `fetch` does to it. A test gives its own."""
 
-    def __init__(self, window: str, app: str):
-        self.window, self.app = str(window), app
+    def __init__(self, window: str, app: str, env=None):
+        self.window, self.app, self.env = str(window), app, env
 
     def go(self, address: str) -> None:
         brave.osa(f'tell application "{self.app}" to set URL of active tab of (first window whose id is '
-                  f'{self.window}) to "{brave._quoted(address)}"')
+                  f'{self.window}) to "{brave._quoted(address)}"', env=self.env)
 
     def js(self, code: str) -> str | None:
         try:
@@ -156,35 +156,36 @@ class Window:
             return None                # between two pages, or a page that takes no script
 
     def close(self) -> None:
-        brave.close_window(self.window, self.app)
+        brave.close_window(self.window, self.app, env=self.env)
 
 
 def fetch(doi: str, folder, *, proxy: str = "", window: str | None = None, yabai: int | None = None,
           timeout: float = TOTAL_S, max_bytes: int = page_file.MAX_BYTES, app: str = brave.APP, opener=None,
-          is_open=None, handle=None, sleep=time.sleep, clock=time.monotonic) -> dict:
+          is_open=None, handle=None, env=None, sleep=time.sleep, clock=time.monotonic) -> dict:
     """Save the PDF of `doi` in `folder` through the library behind `proxy`. The answer is described above.
 
     `window` goes on in the window an earlier `bot_check` left open, after a person has passed the check. `opener`
     makes the window and returns (its id, its yabai id), for a caller that places its windows itself. The window is
-    closed at the end, except after `bot_check`."""
+    closed at the end, except after `bot_check`. `env` is the environment of the programs
+    that open, direct and close the window."""
     doi = str(doi or "").strip()
     if not _DOI.match(doi):
         raise ValueError(f"{doi!r} is not a DOI, which looks like 10.1000/example")
     if proxy and urlsplit(proxy).scheme != "https":
         raise ValueError("the library's proxy is an https address that ends with url= or qurl=")
-    handle = handle or (lambda w: Window(w, app))
+    handle = handle or (lambda w: Window(w, app, env))
     blocked = brave.blocked_by(app) if opener is None and is_open is None else None
     if blocked:
         return {"status": "stopped", "doi": doi, "said": f"a prompt of macOS holds the browser ({blocked})"}
     resumed = window is not None
     if resumed:
-        ids = (is_open or (lambda: brave._read_window_ids(app)))()
+        ids = (is_open or (lambda: brave._read_window_ids(app, env=env)))()
         if ids is None:
             return {"status": "stopped", "doi": doi, "said": "the browser did not say which windows it has"}
         if str(window) not in ids:
             return {"status": "window_gone", "doi": doi, "said": "the window with the check is closed"}
     else:
-        window, yabai = (opener or (lambda: brave.new_window(app)))()
+        window, yabai = (opener or (lambda: brave.new_window(app, env=env)))()
         if window is None:
             return {"status": "stopped", "doi": doi, "said": "the browser opened no window"}
     w, end, keep = handle(str(window)), clock() + timeout, False
