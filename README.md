@@ -31,7 +31,7 @@ claude-human build-tools --only sckshot --bundle-id org.example.sckshot --identi
 claude-human build-tools --only vhid --pqrs-commit <commit>
 ```
 
-The signing identity defaults to the first "Apple Development" identity in your keychain, and to an ad-hoc signature when there is none. With an ad-hoc signature the Screen Recording grant does not survive a rebuild, because macOS ties it to the signature. Keep the bundle id the same between builds for the same reason. `--identity none` skips signing (CI uses it).
+The signing identity defaults to the first "Apple Development" identity in your keychain, and to an ad-hoc signature when there is none. With an ad-hoc signature the Screen Recording grant does not survive a rebuild, because macOS ties it to the signature. Keep the bundle id the same between builds for the same reason. `--identity none` skips signing (CI uses it). An app that is already signed with a certificate is kept as it is when no certificate can be read, and the build exits with 3.
 
 ### A signed app for a Python program
 

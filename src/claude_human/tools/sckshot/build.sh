@@ -29,19 +29,26 @@ case "$OUT" in
   *) echo "the output path must end in .app: $OUT" >&2; exit 2 ;;
 esac
 
-WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"' EXIT
-BIN="$WORK/sckshot"
-swiftc -O -parse-as-library -o "$BIN" "$HERE/sckshot.swift"
-
 if [ "$IDENTITY" = auto ]; then
   IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null \
     | grep -o '"Apple Development: [^"]*"' | head -1 | tr -d '"' || true)"
   if [ -z "$IDENTITY" ]; then
     echo "warning: no Apple Development identity found, signing ad-hoc (a Screen Recording grant will not survive a rebuild)" >&2
     IDENTITY="-"
+    # An app signed with a certificate keeps its Screen Recording permission only while the next build is signed
+    # with one too, and a keychain that cannot be read looks the same as one with no identity. So it is kept.
+    # CLAUDE_HUMAN_IDENTITY=- asks for an ad-hoc build on purpose.
+    if codesign -dvv "$OUT" 2>&1 | grep '^Authority=' >/dev/null; then
+      echo "kept $OUT as it is: it is signed with a certificate and none can be read now, so building it again would take away the permission it holds" >&2
+      exit 3
+    fi
   fi
 fi
+
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+BIN="$WORK/sckshot"
+swiftc -O -parse-as-library -o "$BIN" "$HERE/sckshot.swift"
 
 sign() {
   case "$IDENTITY" in
