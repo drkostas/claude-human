@@ -1,0 +1,1 @@
+`process.peer_pid` reads the other end of a connection from the macOS kernel, in about two milliseconds and with no program started. `lsof` is asked only when the kernel's list cannot be used. On an overloaded Mac `lsof` took many seconds, and after five the answer was that the peer cannot be told.
