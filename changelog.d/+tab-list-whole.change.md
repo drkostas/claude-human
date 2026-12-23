@@ -1,0 +1,1 @@
+- `brave.list_tabs` answers None when a window that is still open cannot be read whole, instead of leaving it out of the list. A list with a window missing read like its tabs having been closed.\n- `brave.running` answers None when the process check itself fails, so `brave.tabs` no longer reports no tabs then.

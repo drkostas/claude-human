@@ -22,6 +22,21 @@ def test_the_listing_asks_by_property_not_tab_by_tab():
     assert "{window id 7}" in brave._list_script("Brave Browser", "7")
 
 
+def test_a_listing_that_could_not_read_an_open_window_is_no_answer():
+    row = "11\t21\thttps://example.org/a\tA\n"
+    assert brave.parse_tabs(row + brave.CUT + "\n") is None
+    # a page title that holds the words is still a row, the marker is a line of its own
+    assert brave.parse_tabs("11\t21\thttps://example.org/a\t" + brave.CUT + "\n")[0]["title"] == brave.CUT
+    script = brave._list_script("Brave Browser")
+    assert "on error" in script and "exists window id" in script and brave.CUT in script
+
+
+def test_a_process_check_that_failed_is_not_a_browser_that_is_closed(monkeypatch):
+    for code, want in ((0, True), (1, False), (2, None), (3, None)):
+        monkeypatch.setattr(brave.subprocess, "run", lambda *a, code=code, **k: subprocess.CompletedProcess(a, code))
+        assert brave.running() is want, code
+
+
 def test_a_new_window_and_its_yabai_id_are_the_ones_listed_after():
     ids, yids = {"100"}, {7000}
 

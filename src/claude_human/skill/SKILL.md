@@ -339,6 +339,8 @@ passwords, never in one of their windows. The script may be async and assigns it
   opens at one size and place cannot be told apart by position afterwards.
 - `brave.list_tabs()` lists every tab in under a second. Never list tab by tab: it took about a
   minute for a thousand tabs, longer than any reasonable time limit.
+  It answers None, not a shorter list, when the browser does not answer or an open window cannot be
+  read whole. Treat None as unknown, never as tabs having been closed.
 - `brave.tabs()` is the same listing with the browser's state folded in: `[]` when it is not
   running (known: nothing is open), `None` when it runs and did not answer (unknown). Never treat
   `None` as "no tabs", and never close or forget anything on the strength of it.
