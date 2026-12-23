@@ -83,25 +83,30 @@ SENSITIVE_JS = (
 
 
 def write_js(*, input_event: bool = True, change: bool = True, insert_text: bool = False,
-             keyup: bool = False, blur: bool = False) -> str:
+             keyup: bool = False, blur: bool = False, composed: bool = False) -> str:
     """A JavaScript function `(e, v)` that writes `v` into the input, textarea or select `e` through
     the native value setter and then sends the events asked for (`input` and `change` unless turned
     off, and the options `fill` has). Call it as `({write_js()})(element, value)` from a script that
     finds its element by other means than one CSS selector.
 
+    `composed` lets every event leave the shadow root its element is in. An event a script makes stays
+    inside the web component otherwise, so a component that listens on its own element (a sign-in form
+    built from custom elements, for example) is never told that its field was written.
+
     It is the write alone and checks nothing. `fill` and `press_enter` refuse a password or card
     field before they use it. A caller that builds its own script decides that for itself.
     """
+    up = "bubbles:true,composed:true" if composed else "bubbles:true"
     events = []
     if input_event:
-        events.append("new InputEvent('input',{bubbles:true,cancelable:true,inputType:'insertText',data:v})"
-                      if insert_text else "new Event('input',{bubbles:true})")
+        events.append("new InputEvent('input',{" + up + ",cancelable:true,inputType:'insertText',data:v})"
+                      if insert_text else "new Event('input',{" + up + "})")
     if change:
-        events.append("new Event('change',{bubbles:true})")
+        events.append("new Event('change',{" + up + "})")
     if keyup:
-        events.append("new KeyboardEvent('keyup',{bubbles:true,key:'a'})")
+        events.append("new KeyboardEvent('keyup',{" + up + ",key:'a'})")
     if blur:
-        events.append("new Event('blur',{bubbles:true})")
+        events.append("new Event('blur',{" + up + "})")
     return ("(function(e,v){var proto=e.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:"
             "e.tagName==='SELECT'?HTMLSelectElement.prototype:HTMLInputElement.prototype;"
             "Object.getOwnPropertyDescriptor(proto,'value').set.call(e,v);"
@@ -137,7 +142,7 @@ def wait(condition: str, *, name: str | None = None, timeout: float | None = Non
 
 def fill(selector: str, value: str, *, name: str | None = None, timeout: float | None = None,
          empty_only: bool = False, visible_only: bool = False, insert_text: bool = False,
-         keyup: bool = False, blur: bool = False) -> Action:
+         keyup: bool = False, blur: bool = False, composed: bool = False) -> Action:
     """Put `value` in the first input, textarea or select that matches `selector`, through the native
     value setter, then send input and change events. Answers "filled".
 
@@ -148,6 +153,8 @@ def fill(selector: str, value: str, *, name: str | None = None, timeout: float |
       value, which some component libraries need before they update their model.
     - `keyup`: also send a keyup, and `blur`: also move focus away at the end, for a page that
       validates on leaving the field.
+    - `composed`: let the events leave the web component (shadow root) the field is in, for a component
+      that listens on its own element.
     """
     pick = ("var all=Array.prototype.slice.call(document.querySelectorAll(%s));"
             "var e=all.find(function(x){var r=x.getBoundingClientRect();return r.width>0&&r.height>0})||all[0];"
@@ -155,7 +162,8 @@ def fill(selector: str, value: str, *, name: str | None = None, timeout: float |
     script = (
         "(function(){" + pick + f"if(!e)return {json.dumps(MISSING)};" + SENSITIVE_JS + f"var v={json.dumps(str(value))};"
         + ("if(String(e.value||'').length>0)return 'kept';" if empty_only else "")
-        + "e.focus();" + write_js(insert_text=insert_text, keyup=keyup, blur=blur) + "(e,v);return 'filled'})()")
+        + "e.focus();" + write_js(insert_text=insert_text, keyup=keyup, blur=blur, composed=composed)
+        + "(e,v);return 'filled'})()")
     return _step(script, name, timeout, ok=("filled", "kept") if empty_only else ("filled",))
 
 
