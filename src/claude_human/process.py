@@ -17,6 +17,8 @@
   memory (phys_footprint, which counts compressed pages), from proc_pid_rusage in about a
   microsecond instead of a `top` run of about 0.65 s. Only the user's own processes; another user's
   answers None.
+- `arguments(pid)`: what a process was started with, from the kernel. It starts no `ps`, for the same reason as
+  `parents()`. Only the user's own processes; None when it cannot be told.
 - `started_at(pid)`: when a process started, to the microsecond, from proc_pidinfo. Keep it beside a
   pid to tell the process from a later one that was given the same pid. Only the user's own processes.
 """
@@ -28,6 +30,7 @@ import os
 import plistlib
 import re
 import subprocess
+import sys
 
 
 def process_alive(pid: int | None) -> bool | None:
@@ -70,6 +73,46 @@ def peer_pid(host: str, port: int, *, run=subprocess.run) -> int | None:
             if line.startswith("p") and line[1:].isdigit()}
     pids.discard(os.getpid())
     return pids.pop() if len(pids) == 1 else None
+
+
+def _sysctl(name: list[int], size: int) -> bytes | None:
+    """What the kernel answers for `name`, at most `size` bytes, or None when it refuses."""
+    libc = ctypes.CDLL(None, use_errno=True)
+    mib, room, much = (ctypes.c_int * len(name))(*name), ctypes.create_string_buffer(size), ctypes.c_size_t(size)
+    if libc.sysctl(mib, len(name), room, ctypes.byref(much), None, ctypes.c_size_t(0)) != 0:
+        return None
+    return ctypes.string_at(room, much.value)
+
+
+#: sysctl's names for how long a process's arguments can be, and for one process's arguments (sys/sysctl.h)
+_ARGMAX, _PROCARGS2 = [1, 8], [1, 49]
+
+
+def parse_arguments(raw: bytes) -> list[str] | None:
+    """The arguments in what KERN_PROCARGS2 answers: how many there are, the program's path, padding, then each
+    one ended by a zero byte. What follows them is the environment, which is never returned."""
+    if len(raw) < 4:
+        return None
+    count = int.from_bytes(raw[:4], sys.byteorder)
+    path_ends = raw.find(b"\0", 4)
+    if path_ends < 0:
+        return None
+    rest = raw[path_ends:].lstrip(b"\0")
+    got = rest.split(b"\0")[:count]
+    return [x.decode("utf-8", "replace") for x in got] if len(got) == count else None
+
+
+def arguments(pid: int, *, sysctl=_sysctl) -> list[str] | None:
+    """What process `pid` was started with, or None when it cannot be told (it ended, it is another user's, or
+    this is not a Mac)."""
+    if sys.platform != "darwin" and sysctl is _sysctl:
+        return None
+    try:
+        most = sysctl(_ARGMAX, 4)
+        raw = sysctl([*_PROCARGS2, int(pid)], int.from_bytes(most, sys.byteorder)) if most else None
+    except (OSError, AttributeError, ValueError):
+        return None
+    return parse_arguments(raw) if raw else None
 
 
 def parse_listening(text: str) -> list[dict]:

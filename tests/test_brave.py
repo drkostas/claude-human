@@ -1239,6 +1239,40 @@ def test_a_window_a_kept_run_made_is_closed_by_the_run_that_ends_the_flow(monkey
     assert out["result"] == "done"
     assert len(closed) == 1 and "window whose id is 7" in closed[0]
     assert not (tmp_path / "claude-a.json").exists(), "the record of a closed window goes with it"
+    assert out["ended"] is True
+
+
+def test_a_run_that_closed_no_kept_window_does_not_say_it_did(monkeypatch, tmp_path):
+    tab = FakeTab("https://app.example.org/", {"https://app.example.org/": "done"})
+    closed = _closing(monkeypatch, tab)
+    brave.keep("claude-a", "7", None, state=tmp_path)
+    assert brave.run("-", "1", window="7", keep_open=True, state=tmp_path)["ended"] is False
+    assert brave.run("-", "1", window="8", state=tmp_path)["ended"] is False and closed == []
+
+
+def test_an_address_with_a_quote_stays_one_address(monkeypatch, tmp_path):
+    said = []
+    for name, value in {"osa": lambda script, *a, **k: said.append(script) or (0, ""), "address": lambda *a, **k: "before",
+                        "_mark_document": lambda *a, **k: None, "_await_new_document": lambda *a, **k: None,
+                        "js_in": lambda *a, **k: "true", "_answer": lambda *a, **k: "done"}.items():
+        monkeypatch.setattr(brave, name, value)
+    brave.run('https://example.org/a" & "b\\c', "1", window="7", keep_open=True, state=tmp_path)
+    line = [s for s in said if "to set URL of active tab" in s]
+    assert len(line) == 1 and line[0].endswith('to "https://example.org/a\\" & \\"b\\\\c"')
+
+
+def test_the_command_says_when_it_closed_the_window_and_how_to_keep_it(monkeypatch, tmp_path, capsys):
+    # a reader of many pages passed --window alone, lost its window after one page and got no word about it
+    js = tmp_path / "x.js"
+    js.write_text("1")
+    answer = {"result": "done", "window": "7", "yabai": None, "reused": False}
+    monkeypatch.setattr(brave, "run", lambda *a, **k: {**answer, "ended": True})
+    assert brave.main(["-", str(js), "--window", "7"]) == 0
+    said = capsys.readouterr()
+    assert said.out == "done\n" and "WINDOW 7 CLOSED" in said.err and "--keep-open" in said.err
+    monkeypatch.setattr(brave, "run", lambda *a, **k: {**answer, "ended": False})
+    assert brave.main(["-", str(js), "--window", "7"]) == 0
+    assert "CLOSED" not in capsys.readouterr().err
 
 
 def test_a_window_no_kept_run_made_is_never_closed(monkeypatch, tmp_path):

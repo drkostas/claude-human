@@ -949,7 +949,7 @@ def run(url: str, code: str, *, wait_for: str = READY, timeout: float = 40, keep
         window: str | None = None, key: str | None = None, app: str = APP,
         state: Path = STATE, blocker=None, profile: str | None = None, new_profile: bool = False) -> dict:
     """Run `code` on `url` in a window of the browser. Returns {"result", "window", "yabai",
-    "reused"}. The script may be async: it assigns its answer to window.__claude_r (a string); when it
+    "reused", "ended"}, where "ended" says that this run closed a window a kept run had made. The script may be async: it assigns its answer to window.__claude_r (a string); when it
     does not, the value of its last expression is the result. A window this opened is closed unless
     `keep_open`. One passed as `window` is closed at the end of a run that succeeds, without `keep_open`,
     only when a kept run made it (the last step of a flow of several), and its record goes with it; any
@@ -1088,7 +1088,8 @@ def _refuse_if_gone(window: str, app: str) -> None:
     if ids is not None and str(window) not in ids:
         raise RuntimeError(f"{app} has no window {window}. Pass the browser's own window id (the WINDOW "
                            f"line of a --keep-open run, or a window from brave.list_tabs()), never a "
-                           f"window manager's id")
+                           f"window manager's id. A window that did exist was closed by a run with --window "
+                           f"and no --keep-open, which is the last step of its flow, or by the person")
 
 
 #: how long closing the run's own window may take after its time ran out
@@ -1143,7 +1144,7 @@ def _run_within(url, code, wait_for, timeout, keep_open, window, key, app, state
                     _refuse_if_gone(window, app)
             mark = _mark_document(window, app) if before is not None and before != url else None
             osa(f'tell application "{app}" to set URL of active tab of (first window whose id is '
-                f'{window}) to "{url}"')
+                f'{window}) to "{_quoted(url)}"')
             _await_new_document(window, app, before, url, blocker, timeout, mark=mark)
         error, checked = None, False
         while True:
@@ -1163,7 +1164,7 @@ def _run_within(url, code, wait_for, timeout, keep_open, window, key, app, state
             time.sleep(0.5)
         result = _answer(window, code, app, blocker, timeout)
         ok = True
-        return {"result": result, "window": window, "yabai": yid, "reused": reused}
+        return {"result": result, "window": window, "yabai": yid, "reused": reused, "ended": bool(ending)}
     finally:
         # behind a prompt the close would only wait out its own timeout too; past the deadline it
         # gets CLOSE_GRACE seconds of its own
@@ -1982,7 +1983,8 @@ RUN_VALUE_FLAGS = ("--wait-for", "--timeout", "--window", "--key", "--app", "--p
 def main(argv: list[str]) -> int:
     """`brave URL JS_FILE [--wait-for EXPR] [--timeout S] [--keep-open] [--window ID] [--key KEY]
     [--app NAME] [--profile FOLDER [--new-profile]]`: the result on stdout; with --keep-open,
-    "WINDOW <id>[ YABAI <id>]" on stderr. --profile opens the window in that profile of the browser.
+    "WINDOW <id>[ YABAI <id>]" on stderr. A run with --window and no --keep-open is the last step of its
+    flow and closes that window, so pass --keep-open on every step but the last. --profile opens the window in that profile of the browser.
     `brave profiles [--app-root DIR]`: the browser's profiles, one "FOLDER<TAB>NAME" per line.
     `brave --tab-url PART JS_FILE [--timeout S] [--app NAME]`: run the script in the one open tab
     whose address contains PART, on the page it holds, with nothing loaded or brought forward
@@ -1996,6 +1998,8 @@ def main(argv: list[str]) -> int:
     gate, 1 for a timeout, 2 for a refusal or a wrong list.
     `brave save URL OUT.pdf|OUT.mhtml [--kind K] [--overwrite] [--timeout S] [--settle S] [--app NAME]`:
     save a page the person is signed in to (`save_page`); the result as JSON on stdout.
+    `brave read-many URLS_FILE JS_FILE OUT.jsonl [--pace S] [--back-off S] [--tries N]`: the script's
+    answer on each address, in one window, at a pace the site accepts (`claude_human.paced`).
     `brave has-login SITE`: exit 0 when a saved login matches the site, 1 when none, 2 when the
     login stores could not be read.
     `brave upload WINDOW SELECTOR FILE... [--done EXPR] [--settle S] [--timeout S] [--max-bytes N]
@@ -2013,6 +2017,9 @@ def main(argv: list[str]) -> int:
         for folder, name in sorted(found.items()):
             print(f"{folder}{SEP}{name}")
         return 0
+    if a[:1] == ["read-many"]:
+        from . import paced   # noqa: PLC0415 - it reads through this module
+        return paced.main(a[1:])
     if a[:1] == ["save"]:
         return _save_main(a[1:])
     if a[:1] == ["has-login"]:
@@ -2061,6 +2068,9 @@ def main(argv: list[str]) -> int:
         return 1
     if keep_open:
         print(f"WINDOW {out['window']}" + (f" YABAI {out['yabai']}" if out["yabai"] else ""), file=sys.stderr)
+    elif out.get("ended"):
+        print(f"WINDOW {out['window']} CLOSED, since a run with --window and no --keep-open is the last step of "
+              f"its flow. Pass --keep-open on every step but the last", file=sys.stderr)
     print(out["result"])
     return 0
 
