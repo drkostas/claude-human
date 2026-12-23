@@ -1,0 +1,1 @@
+`claude-human brave ... --window ID` without `--keep-open` says on stderr that it closed the window, and how to keep it. Such a run is the last step of its flow and closes the window, and a caller that passed `--window` alone on every step lost it after the first with no word. `brave.run` returns `ended`, and the error for a window that is gone names this cause.
