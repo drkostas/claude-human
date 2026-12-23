@@ -4,7 +4,8 @@
   answers True (the signal is refused, so the process exists). One that has ended and that its parent has
   not collected answers False: it runs no more, though a signal still finds it.
 - `peer_pid(host, port)`: the process at the other end of a local TCP connection whose far end is
-  host:port, such as the client of a request a server is answering.
+  host:port, such as the client of a request a server is answering. The kernel is asked, in about two
+  milliseconds. One `lsof`, which can take many seconds on an overloaded Mac, is the second way.
 - `listening(sudo=False)`: every TCP port a process listens on, with the process and the address it
   listens on (`*` is every interface). None when lsof cannot run. Without `sudo` only the user's own
   processes are listed, because lsof cannot see another user's sockets, so an empty list is not
@@ -26,11 +27,14 @@ from __future__ import annotations
 
 import ctypes
 import ctypes.util
+import ipaddress
 import os
 import plistlib
 import re
+import struct
 import subprocess
 import sys
+from typing import NamedTuple
 
 
 def process_alive(pid: int | None) -> bool | None:
@@ -61,11 +65,89 @@ def _ended(pid: int) -> bool:
     return n == 64 and info[0] == pid and info[3] == 5          # SZOMB
 
 
-def peer_pid(host: str, port: int, *, run=subprocess.run) -> int | None:
-    """The process at the other end of a local TCP connection whose far end is host:port, from one
-    `lsof`. None when it cannot be told (no such connection, or more than one other process)."""
+class _Socket(NamedTuple):
+    """One TCP socket of this machine. An end is (address, port), the address as `_address` gives it."""
+    local: tuple[bytes, int]
+    far: tuple[bytes, int]
+    pid: int            # the last process that used it
+    state: int          # sys/netinet/tcp_fsm.h: 4 is ESTABLISHED
+
+
+_ESTABLISHED = 4
+#: The parts of net.inet.tcp.pcblist_n that are read here. Each has its length and its kind first, and a socket's
+#: parts follow one another, beginning with its addresses. No public header gives their places, so `_peer_from_kernel`
+#: believes them only when they show the caller's own end of the connection as the caller's.
+_ADDRESSES, _OWNER, _TCP = 0x10, 0x01, 0x20
+
+
+def _address(text: str) -> bytes:
+    """An address as 4 or 16 bytes. An IPv4 one that a two-family socket writes as ::ffff:a.b.c.d is its 4 bytes."""
+    a = ipaddress.ip_address(text.partition("%")[0])
+    return (getattr(a, "ipv4_mapped", None) or a).packed
+
+
+def _parse_sockets(raw: bytes) -> list[_Socket]:
+    """The sockets in what the kernel answers for net.inet.tcp.pcblist_n."""
+    out: list[_Socket] = []
+    ends = pid = None
+    at = int.from_bytes(raw[:4], sys.byteorder)
+    while 24 <= at and at + 8 <= len(raw):
+        length, kind = struct.unpack_from("=II", raw, at)
+        if length <= 24 or at + length > len(raw):          # the last part is as short as the first
+            break
+        if kind == _ADDRESSES and length >= 80:
+            far, local = struct.unpack_from(">HH", raw, at + 16)
+            skip = 12 if raw[at + 44] & 1 else 0            # IPv4 stands in the last 4 of the 16 bytes
+            ends, pid = ((raw[at + 64 + skip:at + 80], local), (raw[at + 48 + skip:at + 64], far)), None
+        elif kind == _OWNER and length >= 72:
+            pid, = struct.unpack_from("=i", raw, at + 68)
+        elif kind == _TCP and length >= 40 and ends and pid is not None:
+            out.append(_Socket(*ends, pid, struct.unpack_from("=i", raw, at + 36)[0]))
+            ends = None
+        at += (length + 7) & ~7
+    return out
+
+
+def _tcp_sockets() -> list[_Socket] | None:
+    """Every TCP socket of this machine, whoever owns it, or None when the kernel gives no list."""
+    if sys.platform != "darwin":
+        return None
+    libc, name = ctypes.CDLL(None, use_errno=True), b"net.inet.tcp.pcblist_n"
+    much = ctypes.c_size_t(0)
+    if libc.sysctlbyname(name, None, ctypes.byref(much), None, ctypes.c_size_t(0)) != 0:
+        return None
+    much = ctypes.c_size_t(much.value + 65536)              # room for ones that open meanwhile
+    room = ctypes.create_string_buffer(much.value)
+    if libc.sysctlbyname(name, room, ctypes.byref(much), None, ctypes.c_size_t(0)) != 0:
+        return None
+    return _parse_sockets(ctypes.string_at(room, much.value))
+
+
+def _peer_from_kernel(host: str, port: int, sockets=_tcp_sockets) -> tuple[bool, int | None]:
+    """(whether the kernel's list can be believed, the process at the other end or None). It is believed when it
+    shows this process on this end of the connection, so a macOS that moves the parts sends the caller to lsof."""
     try:
-        r = run(["/usr/sbin/lsof", "-nP", f"-iTCP@{host}:{int(port)}", "-sTCP:ESTABLISHED", "-Fp"],
+        rows, client = sockets(), (_address(host), int(port))
+    except (OSError, AttributeError, ValueError, struct.error):
+        return False, None
+    mine = [r for r in rows or [] if r.far == client and r.pid == os.getpid()]
+    if not mine:
+        return False, None
+    others = {r.pid for r in rows for m in mine
+              if (r.local, r.far) == (m.far, m.local) and r.state == _ESTABLISHED and r.pid != os.getpid()}
+    return True, others.pop() if len(others) == 1 else None
+
+
+def peer_pid(host: str, port: int, *, run=None) -> int | None:
+    """The process at the other end of a local TCP connection whose far end is host:port. None when it cannot be told
+    (no such connection, or more than one other process). The kernel is asked first, and one `lsof` when its answer
+    cannot be used. A caller that gives its own `run` has `lsof` asked with it."""
+    if run is None:
+        known, pid = _peer_from_kernel(host, port)
+        if known:
+            return pid
+    try:
+        r = (run or subprocess.run)(["/usr/sbin/lsof", "-nP", f"-iTCP@{host}:{int(port)}", "-sTCP:ESTABLISHED", "-Fp"],
                 capture_output=True, text=True, timeout=5)
     except (OSError, ValueError, subprocess.SubprocessError):
         return None

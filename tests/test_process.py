@@ -56,6 +56,65 @@ def test_peer_is_the_one_other_process_on_the_connection():
     assert process.peer_pid("127.0.0.1", 8787, run=lambda *a, **k: Two()) is None
 
 
+CLIENT = "import socket, sys; s = socket.create_connection((sys.argv[1], int(sys.argv[2]))); s.sendall(b'x'); sys.stdin.read()"
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="the kernel's list is macOS")
+@pytest.mark.parametrize("bound,to", [("127.0.0.1", "127.0.0.1"), ("::1", "::1"), ("::", "127.0.0.1")])
+def test_the_caller_is_read_from_the_kernel_with_nothing_started(bound, to, monkeypatch):
+    """A server asks who its client is. On an overloaded Mac lsof took up to 20 seconds for it, and after 5 the answer
+    was that it cannot be told."""
+    import socket
+    family = socket.AF_INET6 if ":" in bound else socket.AF_INET
+    with socket.create_server((bound, 0), family=family, dualstack_ipv6=bound == "::") as server:
+        port = server.getsockname()[1]
+        clients = [subprocess.Popen([sys.executable, "-c", CLIENT, to, str(port)], stdin=subprocess.PIPE) for _ in "ab"]
+        try:
+            ends = [server.accept() for _ in clients]
+            for conn, _ in ends:
+                assert conn.recv(1) == b"x"
+            monkeypatch.setattr(subprocess, "run", None)     # a reader that starts anything fails here
+            assert {process.peer_pid(*peer[:2]) for _, peer in ends} == {c.pid for c in clients}
+            assert process._peer_from_kernel(to, port) == (False, None), "nobody's far end but a listener's port"
+            gone, (conn, peer) = clients[0], ends[0]
+            if process.peer_pid(*peer[:2]) != gone.pid:
+                gone, (conn, peer) = clients[0], ends[1]
+            gone.communicate()                               # the client ends, and the server's own end stays
+            assert process._peer_from_kernel(*peer[:2]) == (True, None)
+        finally:
+            for c in clients:
+                c.kill()
+                c.wait()
+            for conn, _ in ends:
+                conn.close()
+
+
+def test_the_kernels_list_is_believed_only_when_it_shows_the_caller_itself():
+    a, b, me = (b"\x7f\0\0\1", 50000), (b"\x7f\0\0\1", 8787), os.getpid()
+    ours, theirs = process._Socket(b, a, me, 4), process._Socket(a, b, 4242, 4)
+    def ask(*rows):
+        return process._peer_from_kernel("127.0.0.1", 50000, lambda: list(rows))
+    assert ask(ours, theirs) == (True, 4242)
+    assert ask(theirs, ours._replace(pid=7)) == (False, None), "the places moved, so lsof is asked"
+    assert ask(ours, theirs._replace(state=8)) == (True, None), "it is closing, as lsof's ESTABLISHED leaves it out"
+    assert ask(ours, theirs._replace(far=(b[0], 9999))) == (True, None), "the same port, on another connection"
+    assert ask(ours) == (True, None), "the other end is another machine"
+    assert process._peer_from_kernel("127.0.0.1", 50000, lambda: None) == (False, None)
+    assert process._peer_from_kernel("no address", 50000, lambda: [ours]) == (False, None)
+
+
+def test_lsof_is_asked_when_the_kernel_cannot_be_believed(monkeypatch):
+    asked = []
+    monkeypatch.setattr(process, "_peer_from_kernel", lambda host, port: (False, None))
+    monkeypatch.setattr(subprocess, "run", lambda argv, **k: asked.append(argv) or type("R", (), {"stdout": "p4242\n"}))
+    assert process.peer_pid("127.0.0.1", 8787) == 4242 and asked[0][0].endswith("lsof")
+
+
+@pytest.mark.parametrize("raw", [b"", b"\x18\0\0\0", b"\x18\0\0\0" + bytes(60), b"\xff" * 200])
+def test_a_list_cut_short_gives_no_socket(raw):
+    assert process._parse_sockets(raw) == []
+
+
 def test_ancestors_walk_up_and_stop_at_a_loop():
     procs = {5: {"ppid": 4}, 4: {"ppid": 1}, 1: {"ppid": 0}, 7: {"ppid": 8}, 8: {"ppid": 7}}
     assert process.ancestors(5, procs) == [5, 4, 1]
