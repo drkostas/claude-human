@@ -291,6 +291,7 @@ claude-human brave --tab-url forms.example.org/apply --steps flow.json  # script
 claude-human brave save https://example.org/post post.pdf         # a signed-in page saved as pdf or mhtml
 claude-human brave read-many urls.txt read.js answers.jsonl      # a list of pages, at a pace the site accepts
 claude-human page-picture report.html report.png --width 390     # a local page as a phone shows it, no sign-ins
+claude-human library-paper 10.1000/example --out DIR --proxy URL # one paper's PDF through the person's library
 ```
 
 The page opens in a new window of the person's own browser, which has their cookies and saved
@@ -324,6 +325,11 @@ passwords, never in one of their windows. The script may be async and assigns it
   read. When it stops (exit 1), the same command goes on from there.
 - `page-picture PAGE OUT.png` draws a local HTML file or an address with an empty browser profile. Look at the
   picture before you show anyone the page. `wide` in its answer means the page scrolls sideways at that width.
+- `library-paper DOI --out DIR --proxy URL` saves one paper's PDF through the library the person belongs to. Try a
+  free copy first. Exit 3 means `bot_check`, so the site wants to see a person. Never try to pass the check. The
+  window stays open, so hand it to the person, and run the same command with `--window ID` after they passed it.
+- `page_file.read(js, address, starts=b"%PDF-")` reads one file through a page that can reach it, and checks it by
+  its SHA-256. Use it for a file behind a sign-in rather than a download, which nobody can check.
 - `brave save URL OUT.pdf|OUT.mhtml` (`brave.save_page`) saves a page the person is signed in to. It
   swaps video players for the page's image, waits for every image and waits for the file to be
   written. A PDF needs the `pdf` extra.

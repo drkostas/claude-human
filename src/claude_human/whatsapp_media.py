@@ -33,11 +33,13 @@ Nothing here sends, opens a chat, marks a message read or presses anything.
 from __future__ import annotations
 
 import base64
-import hashlib
 import json
 import re
 import secrets
 import time
+
+from claude_human import page_file
+from claude_human.page_file import load
 
 #: the servers a chat's id can end in, in WhatsApp's record keys
 SERVERS = ("g.us", "c.us", "lid", "s.whatsapp.net", "newsletter", "broadcast")
@@ -207,13 +209,6 @@ def clear_js(token: str) -> str:
     return _fill(CLEAR, {"__WA_TOKEN__": _token(token)})
 
 
-def _load(raw):
-    try:
-        return json.loads(raw) if isinstance(raw, str) else None
-    except ValueError:
-        return None
-
-
 def safe_name(name: str | None, fallback: str = "attachment") -> str:
     """A file name that is safe to write in one folder: no folder parts, no control characters, no
     leading dot, at most 120 characters with its extension kept."""
@@ -235,15 +230,15 @@ def fetch(js, chat: str, *, message_id: str | None = None, name: str | None = No
     ...}. `meta` holds the message's id, type, mimetype, file name, size, the time it was sent (seconds) and
     how many messages matched; never the media key. An `ambiguous` time window also gives `candidates`. The file is dropped from the page whatever happens."""
     token = secrets.token_hex(8)
-    started = _load(js(start_js(token, chat, message_id=message_id, name=name, sent=sent, max_bytes=max_bytes)))
+    started = load(js(start_js(token, chat, message_id=message_id, name=name, sent=sent, max_bytes=max_bytes)))
     if not (started or {}).get("started"):
         return {"ok": False, "why": "no_answer", "said": WHY["no_answer"]}
     try:
         end = clock() + wait_s
-        got = _load(js(poll_js(token))) or {}
+        got = load(js(poll_js(token))) or {}
         while got.get("state") in ("running", None) and clock() < end:
             sleep(step_s)
-            got = _load(js(poll_js(token))) or {}
+            got = load(js(poll_js(token))) or {}
         state = got.get("state")
         if state != "ready":
             why = got.get("why") if state == "failed" and got.get("why") in WHY else "timeout"
@@ -252,16 +247,9 @@ def fetch(js, chat: str, *, message_id: str | None = None, name: str | None = No
             return out
         meta = {k: v for k, v in (got.get("meta") or {}).items() if k != "filehash"}
         length = int(got.get("length") or 0)
-        parts = []
-        for offset in range(0, length, chunk):
-            part = _load(js(chunk_js(token, offset, chunk)))
-            if not isinstance(part, str):
-                return {"ok": False, "why": "read_back", "said": WHY["read_back"], "meta": meta}
-            parts.append(base64.b64decode(part))
-        data = b"".join(parts)
-        want = (got.get("meta") or {}).get("filehash")
-        if len(data) != length or (meta.get("size") and len(data) != meta["size"]) or not want \
-                or hashlib.sha256(data).digest() != base64.b64decode(want):
+        want = base64.b64decode((got.get("meta") or {}).get("filehash") or "")
+        data = page_file.gather(js, lambda at, size: chunk_js(token, at, size), length, want, chunk=chunk)
+        if data is None or (meta.get("size") and len(data) != meta["size"]):
             return {"ok": False, "why": "read_back", "said": WHY["read_back"], "meta": meta}
         return {"ok": True, "data": data, "meta": meta}
     finally:
