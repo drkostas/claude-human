@@ -52,7 +52,7 @@ from pathlib import Path
 from .process import process_alive
 
 #: the keys of the record that name the CLI call a holder runs now
-_CHILD_KEYS = ("child_pid", "child_started", "child_until")
+_CHILD_KEYS = ("child_pid", "child_started", "child_until", "child_after")
 #: a password is short, and one longer than this is not the one meant; writing it whole into the
 #: pipe before the CLI starts must not wait for a reader
 PASSWORD_MOST = 4096
@@ -247,19 +247,21 @@ class SessionLock:
 
     # ------------------------------------------------------------------ a dead holder's CLI call
 
-    def _started_at(self, pid: int) -> tuple[float, ...]:
+    def _started_at(self, pid: int) -> tuple[float, ...] | None:
         """When the process `pid` started, to the second, as every epoch its local start time can
         mean: `ps -o lstart` prints a local time, and on the night the clocks go back the hour
         between the two changes happens twice. mktime picks one of the two, an hour off for a
         process started in the other, so both are returned and the caller matches either. Empty
-        when ps did not answer."""
+        when ps knows no such process, and None when ps did not answer."""
         env = dict(self.env if self.env is not None else os.environ, LC_ALL="C")
         try:
             r = subprocess.run(["/bin/ps", "-o", "lstart=", "-p", str(pid)], capture_output=True,
                                text=True, env=env, timeout=5)
+            if r.returncode == 1 and not r.stdout.strip():
+                return ()
             tm = time.strptime(r.stdout.strip(), "%a %b %d %H:%M:%S %Y")
         except (OSError, subprocess.SubprocessError, ValueError):
-            return ()
+            return None
         out: list[float] = []
         for isdst in (1, 0):
             try:
@@ -268,27 +270,35 @@ class SessionLock:
                 continue
         return tuple(dict.fromkeys(out))
 
-    def _still_running(self, pid: int, started: float) -> bool:
-        """Whether `pid` is the process that started at `started` and has not ended. A pid used
-        again by another process is not it."""
+    def _still_running(self, pid: int, started: float, after: float | None = None) -> bool | None:
+        """Whether `pid` is the call the lock names and has not ended: a process that started between
+        `after`, read just before the call was started, and `started`, read just after. The two are
+        seconds apart on a busy machine, where a new program can wait that long for its turn. A record
+        without `after` (an older version wrote it) is matched by `started` alone. A pid used again by
+        another process is not it. None when ps did not answer, so the call cannot be told."""
         if process_alive(pid) is not True:
             return False
-        return any(abs(at - started) <= 2 for at in self._started_at(pid))
+        seen = self._started_at(pid)
+        if seen is None:
+            return None
+        first = min(after, started) if isinstance(after, (int, float)) else started
+        return any(first - 2 <= at <= started + 2 for at in seen)
 
     def _orphan(self, prev: dict | None) -> None:
-        """Wait for, and at its timeout end, a CLI call the lock's last holder left running."""
-        pid, started, until = ((prev or {}).get(k) for k in _CHILD_KEYS)
+        """Wait for, and at its timeout end, a CLI call the lock's last holder left running. A process
+        that cannot be told from the call is waited for as the call is, and is never ended."""
+        pid, started, until, after = ((prev or {}).get(k) for k in _CHILD_KEYS)
         if not isinstance(pid, int) or pid <= 0 or not isinstance(started, (int, float)):
             return
         until = (until if isinstance(until, (int, float)) else started + self.child_timeout_s) \
             + self.orphan_grace_s
-        while self._still_running(pid, started) and time.time() < until:
+        while self._still_running(pid, started, after) is not False and time.time() < until:
             time.sleep(self.poll_s)
-        if self._still_running(pid, started):
+        if self._still_running(pid, started, after):
             with contextlib.suppress(OSError):
                 os.kill(pid, signal.SIGTERM)
             end = time.time() + 5
-            while self._still_running(pid, started) and time.time() < end:
+            while self._still_running(pid, started, after) is not False and time.time() < end:
                 time.sleep(self.poll_s)
 
     # ------------------------------------------------------------------ take and release
@@ -382,14 +392,16 @@ class SessionLock:
 
     # ------------------------------------------------------------------ CLI calls
 
-    def _child(self, held: Held, pid: int | None, timeout: float | None = None) -> None:
+    def _child(self, held: Held, pid: int | None, timeout: float | None = None,
+               after: float | None = None) -> None:
         if pid is None:
             for k in _CHILD_KEYS:
                 held.record.pop(k, None)
         else:
             now = time.time()
             held.record.update(child_pid=pid, child_started=now,
-                               child_until=now + (timeout or self.child_timeout_s))
+                               child_until=now + (timeout or self.child_timeout_s),
+                               child_after=now if after is None else after)
         with contextlib.suppress(OSError):
             _put(held.fd, held.record)
 
@@ -412,10 +424,11 @@ class SessionLock:
             why = self.lost(held)
             if why:
                 return subprocess.CompletedProcess(argv, 1, "", why)
+        after = time.time()
         with subprocess.Popen(argv, stdin=subprocess.PIPE if input is not None else None,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
                               **kw) as p:
-            self._child(held, p.pid, timeout)
+            self._child(held, p.pid, timeout, after)
             try:
                 out, err = p.communicate(input, timeout=timeout)
             except BaseException:
