@@ -298,6 +298,10 @@ The page opens in a new window of the person's own browser, which has their cook
 passwords, never in one of their windows. The script may be async and assigns its answer to
 `window.__claude_r` as a string.
 
+- A run that fails says what it saw. Read which stage it names before you try again: the page did not
+  hold the condition (and where the page is, often a sign-in form), the script threw, the page moved on
+  before the answer, or the browser answered none of the calls. After "it may have run" or "the page was
+  replaced", look at the page first, because a click or a save may already be done.
 - `--wait-for` is a condition on the page checked before the script runs, not a wait for the
   answer, which is waited for by itself. A `--wait-for` that names `window.__claude_r` is refused,
   since only the script sets it. Wait for something on the page (`document.querySelector(".comments")`),
