@@ -47,8 +47,6 @@ class Page:
         if code.startswith(brave.GUARD_JS):
             self.log.append("guard")
             return "guarded"
-        if code.startswith("window.__claude_r = undefined"):
-            return ""
         if code.startswith("String(window.__claude_refused"):
             return self.refused
         if "__PENDING__" in code:
@@ -222,6 +220,17 @@ def test_a_script_that_does_not_parse_says_which_step_and_keeps_the_earlier_answ
     with pytest.raises(ValueError, match="step 1") as e:
         brave.run_steps("forms.example.org", [{"script": "ok"}, {"script": "1 +"}])
     assert [r["result"] for r in e.value.done] == ["fine"]
+
+
+def test_a_step_whose_page_moves_on_before_its_answer_names_itself_and_what_finished(monkeypatch):
+    page = Page({"click": "clicked", "window.__claude_r": "1"})
+    _setup(monkeypatch, page)
+    js_in = page.js_in
+    monkeypatch.setattr(brave, "js_in", lambda w, code, app=None, **k: brave.LEFT if "__PENDING__" in code else js_in(w, code, app, **k))
+    with pytest.raises(brave.PageLeft) as e:
+        brave.run_steps("forms.example.org", [{"script": "click"}, {"script": "window.__claude_r"}])
+    assert e.value.index == 1 and [r["result"] for r in e.value.done] == ["clicked"]
+    assert page.off == 1                                           # the guard is off again
 
 
 def test_the_tab_url_command_takes_a_steps_file(monkeypatch, tmp_path, capsys):

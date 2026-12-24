@@ -667,8 +667,6 @@ class FakeTab:
             return "true" if self.mark and self.mark == code.split('"')[1] else "false"
         if code.startswith("!!("):
             return "true"
-        if code.startswith("window." + brave.RESULT + " = undefined"):
-            return ""
         if "__PENDING__" in code:
             return self.pages[self.href]
         self.ran.append(self.href)                        # the script, on whichever page is there
@@ -725,7 +723,7 @@ def test_the_old_document_still_there_is_still_waited_for(monkeypatch):
     try:
         brave.run("https://site.example.org/messages?mode=user", "1", window="7", timeout=0.01)
     except TimeoutError as e:
-        assert "to leave " + held in str(e)
+        assert "to leave https://site.example.org/messages/." in str(e) and "mode=user" not in str(e)
     else:
         raise AssertionError("the run read the old document as the new one")
     assert tab.ran == []
@@ -764,6 +762,7 @@ def test_a_page_whose_address_cannot_be_read_is_not_waited_for(monkeypatch):
 
 # Running a script in an open tab chosen by its address, and a window id the browser does not know.
 import time
+import types
 
 
 class FakeBrowser:
@@ -804,8 +803,6 @@ class FakeBrowser:
             return 0, "off"
         if js.startswith("String(window.__claude_refused"):
             return 0, self.refused
-        if js.startswith("window.__claude_r = undefined"):
-            return 0, ""
         if "__PENDING__" in js:
             return 0, "__REFUSED__" if self.refused else "__PENDING__"
         self.ran.append((m[1], js))
@@ -945,18 +942,18 @@ def test_scoped_runs_in_a_real_engine_as_it_says():
     out = subprocess.run([node, "-e", js], capture_output=True, text=True, timeout=30, check=True).stdout
     got = [json.loads(line) for line in out.splitlines()]
     assert "has already been declared" in (got[8] or ""), got[8]
-    assert got[0] == ["first 1", "first 1"]
-    assert got[1] == ["last 2", "second 2"]                       # the same const again, and the last value
+    assert got[0] == [brave.ANSWER + "first 1", "first 1"]
+    assert got[1] == [brave.ANSWER + "second 2", "second 2"]       # the same const again
     assert got[2][0].startswith(brave.UNPARSED + "SyntaxError")   # nothing of it ran
     assert got[2][1] == "second 2"
     assert got[4][0] == "10:undefined"                            # var and function stay, const does not
     assert got[5][0].startswith(brave.UNPARSED) and brave.AS_BODY_ONLY in got[5][0], got[5]
     assert got[6][0].startswith(brave.UNPARSED) and brave.AS_BODY_ONLY not in got[6][0], got[6]
     assert got[7][0].startswith(brave.UNPARSED) and "strict mode" in got[7][0], got[7]
-    assert got[5][1] == got[6][1] == got[7][1] == "second 2"      # none of them ran any of it
+    assert got[5][1] is got[6][1] is got[7][1] is None            # none of them ran any of it
 
 
-def test_a_syntax_error_the_script_throws_itself_is_not_a_parse_failure():
+def test_a_syntax_error_the_script_throws_itself_is_a_throw_and_not_a_parse_failure():
     import shutil
     import subprocess
     import pytest
@@ -964,11 +961,10 @@ def test_a_syntax_error_the_script_throws_itself_is_not_a_parse_failure():
     if not node:
         pytest.skip("node is not installed")
     wrapped = json.dumps(brave.scoped('JSON.parse("{")'))
-    js = ("const vm = require('vm'); const ctx = vm.createContext({}); "
-          "try { vm.runInContext(" + wrapped + ", ctx); console.log('none'); } "
-          "catch (e) { console.log(e.name); }")
-    out = subprocess.run([node, "-e", js], capture_output=True, text=True, timeout=30, check=True).stdout
-    assert out.strip() == "SyntaxError"                           # thrown by the run, as before
+    js = ("const vm = require('vm'); const ctx = vm.createContext({}); vm.runInContext('var window = this;', ctx); "
+          "console.log(vm.runInContext(" + wrapped + ", ctx)); console.log(ctx.__claude_r);")
+    out = subprocess.run([node, "-e", js], capture_output=True, text=True, timeout=30, check=True).stdout.splitlines()
+    assert out[0] == brave.ASYNC and out[1].startswith(brave.ASYNC_ERROR) and "JSON" in out[1], out
 
 def test_the_run_command_reads_its_flags_wherever_they_stand(monkeypatch, tmp_path, capsys):
     # `--keep-open URL JS` took --keep-open for the address and the address for the script's file
@@ -1342,8 +1338,6 @@ def test_the_answer_of_a_script_that_awaits_is_waited_for(monkeypatch):
     seen = iter([brave.ASYNC, "__PENDING__", "__PENDING__", "typed"])
 
     def js_in(window, code, app=None, **k):
-        if code.startswith("window.__claude_r = undefined"):
-            return ""
         return next(seen)
     monkeypatch.setattr(brave, "js_in", js_in)
     monkeypatch.setattr(brave.time, "sleep", lambda s: None)
@@ -1351,6 +1345,133 @@ def test_the_answer_of_a_script_that_awaits_is_waited_for(monkeypatch):
     seen = iter([brave.ASYNC, brave.ASYNC_ERROR + "no editor"])
     with pytest.raises(RuntimeError, match="no editor"):
         brave._answer("7", "await 1", brave.APP, lambda: None, 5)
+
+
+def test_a_script_that_throws_says_so_and_what_it_had_set_stands():
+    # the browser gives a throw no words: the run answered "missing value" as if it were the result, or
+    # waited out its whole time when the script was to set its answer after the line that threw
+    got = _engine(["var a = 1; throw new Error('boom');",
+                   "window.nothing.here; window.__claude_r = 'never';",
+                   "(async () => { window.nothing.here; window.__claude_r = 'never'; })()",
+                   "window.__claude_r = 'saved'; throw new Error('after it');",
+                   "throw 'a plain text';",
+                   "Promise.resolve(3); 'last'"])
+    assert got[0] == [brave.ASYNC, brave.ASYNC_ERROR + "boom"]
+    assert got[1][0] == brave.ASYNC and got[1][1].startswith(brave.ASYNC_ERROR) and "here" in got[1][1]
+    assert got[2][1].startswith(brave.ASYNC_ERROR) and "here" in got[2][1]      # a rejected promise it ends with
+    assert got[3] == [brave.ASYNC, "saved"]
+    assert got[4] == [brave.ASYNC, brave.ASYNC_ERROR + "a plain text"]
+    assert got[5] == ["last", None]
+
+
+class Answers:
+    """A page on which the script gives `first`, each later look the next of `then` (the last repeats), an
+    exception among them being raised. The clock moves only when something sleeps or a call is made."""
+
+    def __init__(self, monkeypatch, first=None, then=("__PENDING__",), cond=("true",), at="https://site.example.org/form?key=SECRET"):
+        self.now, self.first, self.then, self.cond, self.at, self.seen = 0.0, first, list(then), list(cond), at, []
+        monkeypatch.setattr(brave, "time", types.SimpleNamespace(monotonic=lambda: self.now, sleep=self.sleep))
+        monkeypatch.setattr(brave, "js_in", self.js_in)
+        monkeypatch.setattr(brave, "osa", lambda *a, **k: (0, ""))
+        monkeypatch.setattr(brave, "blocked_by", lambda: None)
+        monkeypatch.setattr(brave, "_refuse_if_gone", lambda *a: None)
+
+    def sleep(self, s):
+        self.now += s
+
+    def js_in(self, window, code, app=None, **k):
+        self.now += 0.1
+        kind = ("where" if code == "location.href" else "cond" if code.startswith("!!(") else
+                "look" if "__PENDING__" in code else "script")
+        self.seen.append(kind)
+        got = {"where": [self.at], "cond": self.cond, "look": self.then, "script": [self.first]}[kind]
+        out = got.pop(0) if len(got) > 1 else got[0]
+        if isinstance(out, Exception):
+            raise out
+        return out
+
+
+def _fails(kind, code="window.__claude_r = 1", **k):
+    with pytest.raises(kind) as got:
+        brave.run("-", code, window="7", keep_open=True, timeout=5, **k)
+    return str(got.value)
+
+
+SILENT = brave.NoAnswer("Brave Browser did not answer the script in the time left")
+
+
+def test_a_condition_that_never_holds_is_not_blamed_on_the_browser(monkeypatch):
+    # the page was a sign-in form, and the message said that the browser had not answered
+    Answers(monkeypatch, cond=[SILENT] + ["false"] * 5 + [SILENT])
+    said = _fails(TimeoutError, wait_for="document.querySelector('.inbox')")
+    assert "the page to hold \"document.querySelector('.inbox')\" (the script has not run)" in said, said
+    assert "The page answered 5 of " in said and "the browser works" in said and "did not answer" not in said, said
+    assert "The page is https://site.example.org/form now" in said and "SECRET" not in said, said
+
+
+def test_a_browser_that_answers_nothing_is_named_and_the_page_is_not_judged(monkeypatch):
+    page = Answers(monkeypatch, cond=[SILENT])
+    said = _fails(TimeoutError)
+    assert "The browser answered none of " in said and "the browser works" not in said, said
+    assert "where" not in page.seen                                # nothing more is asked of it
+
+
+def test_an_error_the_browser_gave_as_its_answer_is_told(monkeypatch):
+    Answers(monkeypatch, cond=[RuntimeError("the tab crashed")])
+    assert "its last error was: the tab crashed" in _fails(TimeoutError)
+
+
+def test_a_script_the_browser_never_came_back_from_may_have_run(monkeypatch):
+    Answers(monkeypatch, first=SILENT)
+    said = _fails(TimeoutError)
+    assert "the script to come back" in said and "may have run" in said, said
+
+
+def test_a_script_that_never_answers_is_told_from_a_page_that_does_not(monkeypatch):
+    Answers(monkeypatch, first="1", then=["__PENDING__"])
+    said = _fails(TimeoutError)
+    assert "the script to set window.__claude_r (it ran" in said and "The page answered" in said, said
+
+
+def test_one_look_that_is_not_answered_does_not_end_the_wait(monkeypatch):
+    Answers(monkeypatch, first="1", then=[SILENT, "__PENDING__", "done"])
+    assert brave.run("-", "setTimeout(() => { window.__claude_r = 'done' }, 9)", window="7", keep_open=True,
+                     timeout=5)["result"] == "done"
+
+
+def test_a_page_that_moves_on_before_the_answer_ends_the_run_at_once(monkeypatch):
+    # a click on Save posted the form and loaded the page again, and the answer was lost with the old page
+    page = Answers(monkeypatch, first="1", then=[brave.LEFT], at="https://site.example.org/saved?key=SECRET")
+    said = _fails(brave.PageLeft)
+    assert "replaced before the script" in said and "it is https://site.example.org/saved now" in said, said
+    assert "SECRET" not in said and page.now < 2, (said, page.now)
+    Answers(monkeypatch, first=brave.ANSWER + "saved", then=[brave.LEFT])       # it had answered before it moved
+    assert brave.run("-", "window.__claude_r = 'saved'; form.submit()", window="7", keep_open=True, timeout=5)["result"] == "saved"
+    Answers(monkeypatch, first="title", then=[brave.LEFT])                      # its last value is its answer
+    assert brave.run("-", "form.submit(); 'title'", window="7", keep_open=True, timeout=5)["result"] == "title"
+
+
+def test_the_look_at_a_page_tells_a_new_document_from_a_waiting_script(monkeypatch):
+    looks = []
+    monkeypatch.setattr(brave, "_deadline", time.monotonic() + 30)
+    monkeypatch.setattr(brave.time, "sleep", lambda s: None)
+    monkeypatch.setattr(brave, "js_in", lambda w, code, app=None, **k: looks.append(code) or ("1" if len(looks) == 1 else "x"))
+    brave._answer("7", "window.__claude_r", brave.APP, lambda: None, 5)
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is not installed")
+    js = ("const vm = require('vm'); const run = (setup) => { const c = vm.createContext({}); vm.runInContext('var window = this;' + setup, c); "
+          "console.log(vm.runInContext(" + json.dumps(looks[1]) + ", c)); };"
+          "run(''); run(" + json.dumps(brave.scoped("var a = 'window.__claude_r'; a")) + "); run(" + json.dumps(brave.scoped("window.__claude_r = 7")) + ");")
+    out = subprocess.run([node, "-e", js], capture_output=True, text=True, timeout=30, check=True).stdout.split()
+    assert out == [brave.LEFT, "__PENDING__", "7"]
+
+
+def test_a_script_that_answers_at_once_costs_one_call(monkeypatch):
+    # on a busy machine one call takes two to four seconds, and three were made for every script
+    page = Answers(monkeypatch, first=brave.ANSWER + "5")
+    assert brave.run("-", "window.__claude_r = 5", window="7", keep_open=True, timeout=5)["result"] == "5"
+    assert page.seen == ["cond", "script"]
 
 
 # The read-only guard, run in node against a small stand-in for the page (the objects it replaces).

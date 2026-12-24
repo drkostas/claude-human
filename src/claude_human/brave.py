@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -171,6 +172,15 @@ class ScriptingOff(RuntimeError):
     """The browser runs no script in this window, because "Allow JavaScript from Apple Events" (View,
     Developer) is off for the window's profile. It is a setting of each profile, and a new profile
     starts with it off. Nothing changes by waiting, so it is never retried."""
+
+
+class NoAnswer(RuntimeError):
+    """The browser did not answer one call in the time that call had. A page that is loading, a busy
+    machine and a browser that hangs all look like this, so it says nothing about the page."""
+
+
+class PageLeft(RuntimeError):
+    """The page a script ran on was replaced before the script had set its answer."""
 
 
 def answers(app: str = APP, wait: float = ANSWER_WAIT_S) -> bool:
@@ -749,7 +759,7 @@ def _target(window: str, tab: str | None) -> str:
 def _js_once(window: str, code: str, app: str, tab: str | None = None) -> str:
     rc, out = osa(f'tell application "{app}" to execute {_target(window, tab)} javascript "{_escape(code)}"')
     if rc == -1:
-        raise RuntimeError(f"{app} did not answer the script in the time left")
+        raise NoAnswer(f"{app} did not answer the script in the time left")
     if rc != 0:
         if SCRIPTING_OFF_TEXT in out:
             raise ScriptingOff(f"{app} runs no script in this window: \"Allow JavaScript from Apple Events\" "
@@ -781,7 +791,6 @@ def _parts(text: str, chunk: int) -> list[str]:
 def _short(out: str) -> str:
     """An error text with any long run that could be sent data cut out, so no part of a file or a
     script reaches an exception or a log."""
-    import re   # noqa: PLC0415
     return re.sub(r'[A-Za-z0-9+/=\\"]{40,}', "...", out)[:300]
 
 
@@ -973,7 +982,13 @@ def run(url: str, code: str, *, wait_for: str = READY, timeout: float = 40, keep
     stands in for `blocked_by` in a test.
 
     `timeout` holds for the whole run, opening the window included: every AppleScript call is cut to
-    the time left, and only closing the window may take up to CLOSE_GRACE seconds more.
+    the time left. Only closing the window may take up to CLOSE_GRACE seconds more, and asking the
+    page where it is, for the message of a run whose time is over, up to LOOK_GRACE.
+
+    A run that fails says what it saw. TimeoutError names what was waited for (a window, the page to
+    change, `wait_for`, the script to come back, the script's answer) and how many calls the page
+    answered. RuntimeError says that the script threw, with its message, and PageLeft (a RuntimeError)
+    that the page was replaced before the script had answered.
 
     `profile` (a folder name from `profiles`) opens the window in that profile, and a kept window is
     reused only by a run in the same profile. A profile the browser does not have is refused with
@@ -1059,8 +1074,14 @@ def _await_new_document(window: str, app: str, before: str | None, url: str, blo
     (`_mark_document`), and a document without it is new at any address."""
     if before is None or before == url:
         return
+    calls = _Calls(window, app)
     while True:
-        now = address(window, app)
+        try:
+            now = calls.ask("location.href")
+        except ScriptingOff:
+            raise
+        except RuntimeError:
+            now = None
         if now is None:
             _refuse_if_blocked(blocker)        # a prompt holds every call; do not poll behind one
         elif now != before:
@@ -1068,16 +1089,68 @@ def _await_new_document(window: str, app: str, before: str | None, url: str, blo
         elif mark is not None and _still_marked(window, app, mark) is False:
             return
         if time.monotonic() >= _deadline:
-            _ran_out(blocker, f"the window to leave {before}", timeout)
+            _ran_out(blocker, f"the window to leave {_no_query(before)}", timeout, calls)
         time.sleep(pause)
 
 
-def _ran_out(blocker, what: str, timeout: float, error: str | None = None) -> None:
-    """Raise Blocked when a prompt is on screen, else TimeoutError naming `what`, and the last error
-    the browser gave while it was waited for, when there was one."""
+#: how long a run whose time is over may still ask the page where it is, for its message
+LOOK_GRACE = 5.0
+
+
+def _no_query(url: str) -> str:
+    """Pure. An address without its query and fragment, which can hold a key and are in no message."""
+    return re.split(r"[?#]", url, maxsplit=1)[0][:200]
+
+
+class _Calls:
+    """The calls one wait makes to a page, counted, so that a wait that runs out can say what it saw
+    instead of guessing whose fault it was."""
+
+    def __init__(self, window: str, app: str, tab: str | None = None):
+        self.window, self.app, self.on = window, app, ({"tab": tab} if tab else {})
+        self.made = self.answered = 0
+        self.error: str | None = None          # the last error the browser gave as an answer
+
+    def ask(self, code: str) -> str:
+        self.made += 1
+        try:
+            out = js_in(self.window, code, self.app, **self.on)
+        except NoAnswer:
+            raise
+        except RuntimeError as e:
+            self.error = str(e)
+            raise
+        self.answered += 1
+        return out
+
+    def where(self) -> str | None:
+        """Where the page is now, without the query, or None when it does not say within LOOK_GRACE."""
+        global _deadline
+        held, _deadline = _deadline, time.monotonic() + LOOK_GRACE
+        try:
+            return _no_query(js_in(self.window, "location.href", self.app, **self.on)) or None
+        except RuntimeError:
+            return None
+        finally:
+            _deadline = held
+
+    def saw(self) -> str:
+        """What this wait saw, for a message."""
+        if self.answered:
+            at = self.where()
+            return (f"The page answered {self.answered} of {self.made} calls, so the browser works and what was "
+                    f"waited for did not come" + (f". The page is {at} now" if at else ""))
+        if self.error:
+            return f"The browser refused the calls, and its last error was: {_short(self.error)}"
+        return (f"The browser answered none of {self.made} call{'s' if self.made != 1 else ''}, so what the page "
+                f"shows is not known")
+
+
+def _ran_out(blocker, what: str, timeout: float, calls: "_Calls | None" = None) -> None:
+    """Raise Blocked when a prompt is on screen, else TimeoutError naming `what` was waited for and
+    what the wait saw (`_Calls.saw`)."""
     _refuse_if_blocked(blocker)
-    said = f", and its last error was: {_short(error)}" if error else ""
-    raise TimeoutError(f"timed out after {timeout:g} s waiting for {what} (Brave did not answer in time{said})")
+    raise TimeoutError(f"timed out after {timeout:g} s waiting for {what}" + (f". {calls.saw()}" if calls else ""))
 
 
 def _refuse_if_gone(window: str, app: str) -> None:
@@ -1146,21 +1219,20 @@ def _run_within(url, code, wait_for, timeout, keep_open, window, key, app, state
             osa(f'tell application "{app}" to set URL of active tab of (first window whose id is '
                 f'{window}) to "{_quoted(url)}"')
             _await_new_document(window, app, before, url, blocker, timeout, mark=mark)
-        error, checked = None, False
+        calls, checked = _Calls(window, app), False
         while True:
             try:
-                if js_in(window, f"!!({wait_for})", app) == "true":
+                if calls.ask(f"!!({wait_for})") == "true":
                     break
             except ScriptingOff:
                 raise
-            except RuntimeError as e:
-                error = str(e)
+            except RuntimeError:
                 _refuse_if_blocked(blocker)
                 if given and not checked:
                     _refuse_if_gone(window, app)
                     checked = True
             if time.monotonic() >= _deadline:
-                _ran_out(blocker, wait_for, timeout, error)
+                _ran_out(blocker, f"the page to hold {wait_for!r} (the script has not run)", timeout, calls)
             time.sleep(0.5)
         result = _answer(window, code, app, blocker, timeout)
         ok = True
@@ -1186,6 +1258,19 @@ AS_BODY_ONLY = "it parses as a function body but not as a script, and a top-leve
 #: the answer begins with when the awaiting script threw
 ASYNC = "__claude_async__"
 ASYNC_ERROR = "__claude_async_error__"
+#: what the page answers, followed by the value, for a script that had set window.__claude_r when it ended
+ANSWER = "__claude_answer__"
+#: the mark a run leaves in the document its script runs in, and what a document without it answers
+RUN_MARK = "__claude_run"
+LEFT = "__claude_left__"
+
+
+#: in `scoped`: forget the last run's answer and mark the document as this run's. After the parse, so
+#: a script that does not parse leaves the page as it was
+BEGIN = 'window.__claude_r=undefined;window.' + RUN_MARK + '=1;'
+#: in `scoped`: a throw becomes the answer, unless the script had given one
+FAILED = ('var failed=function(x){if(window.__claude_r===undefined)'
+          'window.__claude_r="' + ASYNC_ERROR + '"+(x&&x.message?x.message:String(x));};')
 
 
 def scoped(code: str) -> str:
@@ -1208,7 +1293,7 @@ def scoped(code: str) -> str:
     the second comes back as UNPARSED with AS_BODY_ONLY. `new Function` stays first because it
     reads the body on its own, so a stray closing brace cannot end that block early and run what
     follows it. A SyntaxError a running script throws itself, such as one from JSON.parse, is
-    not a parse failure and is left to propagate as before. A script that starts with "use strict"
+    not a parse failure. It is a throw like any other. A script that starts with "use strict"
     loses that directive inside the block, but the first reading keeps it (a function body has a
     directive prologue too), so a syntax error only strict mode has (`delete x`) is still refused
     there.
@@ -1222,41 +1307,69 @@ def scoped(code: str) -> str:
     and returns nothing leaves the answer to itself). `var` and `function` declarations stay
     inside the body here. A throw ends the wait with ASYNC_ERROR and its message. A script whose
     only `await` is written as a call, `await (x)`, reads as a call of a function named await, which a
-    script may hold, so it is not an awaiting script. Write `await x`, or `return await (x)`."""
+    script may hold, so it is not an awaiting script. Write `await x`, or `return await (x)`.
+
+    A script that throws answers ASYNC, with the throw waiting as ASYNC_ERROR and its message, since
+    the browser itself gives a throw no words ("missing value", which read as the script's result).
+    The same holds for a promise the script ends with, such as `(async () => {...})()`, when it is
+    rejected before an answer was set. What a script had already set as window.__claude_r stands, and
+    the page answers it at once (ANSWER), so a page that moves on right after does not lose it."""
     return ('(function(s){try{new Function(s);}catch(e){'
             'var AF=null;if(/\\bawait\\b/.test(s)){try{AF=(async function(){}).constructor;new AF(s);}'
             'catch(e2){AF=null;}}'
             'if(!AF)return "' + UNPARSED + '"+e;'
+            + FAILED + BEGIN +
             '(async function(){try{var v=await (new AF(s))();'
             'if(window.__claude_r===undefined&&(v!==undefined||s.indexOf("__claude_r")<0))'
             'window.__claude_r=v===undefined?"":String(v);}'
-            'catch(x){window.__claude_r="' + ASYNC_ERROR + '"+(x&&x.message?x.message:String(x));}})();'
+            'catch(x){if(window.__claude_r!=="__REFUSED__")window.__claude_r=undefined;failed(x);}})();'
             'return "' + ASYNC + '";}'
             'try{(0,eval)("if(0){\\n"+s+"\\n}");}catch(e){return "' + UNPARSED + '"+e+'
             + json.dumps(" (" + AS_BODY_ONLY + ")") + ';}'
-            'return (0,eval)(s);})(' + json.dumps(code) + ')')
+            + FAILED + BEGIN +
+            'var v;try{v=(0,eval)(s);}catch(x){failed(x);return "' + ASYNC + '";}'
+            'if(v&&typeof v.then==="function")v.then(null,failed);'
+            'return window.__claude_r===undefined?v:"' + ANSWER + '"+String(window.__claude_r);})(' + json.dumps(code) + ')')
 
 
 def _answer(window: str, code: str, app: str, blocker, timeout: float, tab: str | None = None) -> str:
     """Run `code` in the tab (`scoped`) and return its answer: what it set as window.__claude_r
     (waited for while the script names it), else the value of its last expression. ValueError,
     with the parser's message, when the script does not parse, and then nothing of it has run."""
-    on = {"tab": tab} if tab else {}
-    js_in(window, "window.__claude_r = undefined;", app, **on)
-    last = js_in(window, scoped(code), app, **on)
+    calls = _Calls(window, app, tab)
+    try:
+        last = calls.ask(scoped(code))
+    except NoAnswer:
+        _refuse_if_blocked(blocker)
+        raise TimeoutError(f"timed out after {timeout:g} s waiting for the script to come back. It was sent and "
+                           f"the browser did not answer, so it may have run, or run still. Look at the page "
+                           f"before running it again") from None
     if last.startswith(UNPARSED):
         raise ValueError(f"the script does not parse, so nothing of it ran ({last[len(UNPARSED):]})")
-    awaiting = last == ASYNC
+    if last.startswith(ANSWER):
+        return last[len(ANSWER):]
+    if last != ASYNC and "window.__claude_r" not in code:
+        return last
     while True:
-        r = js_in(window, 'window.__claude_r === undefined ? "__PENDING__" : String(window.__claude_r)', app, **on)
+        try:
+            r = calls.ask(f'window.{RUN_MARK} !== 1 ? "{LEFT}" : window.__claude_r === undefined ? "__PENDING__" '
+                          f': String(window.__claude_r)')
+        except NoAnswer:
+            _refuse_if_blocked(blocker)
+            r = "__PENDING__"
+        if r == LEFT:
+            at = calls.where()
+            raise PageLeft(f"the page was replaced before the script set window.{RESULT}"
+                           + (f", and it is {at} now" if at else "") + ". What the script did before that is done, "
+                           "such as a click or a save, so look at the page before running it again. A script that "
+                           "makes the page move sets its answer before it does")
         if r != "__PENDING__":
             if r.startswith(ASYNC_ERROR):
                 raise RuntimeError(f"the script threw ({r[len(ASYNC_ERROR):]})")
             return r
-        if "window.__claude_r" not in code and not awaiting:
-            return last
         if time.monotonic() >= _deadline:
-            _ran_out(blocker, "window.__claude_r", timeout)
+            _ran_out(blocker, f"the script to set window.{RESULT} (it ran, and threw nothing that could be seen)",
+                     timeout, calls)
         time.sleep(0.5)
 
 
@@ -1681,6 +1794,8 @@ def run_steps(part: str, steps, *, timeout: float = 120, step_timeout: float = 2
     ValueError (a script that does not parse) say the step as well, as `index`, with what finished
     as `done`. A prompt that holds Apple Events raises Blocked, as in `run`.
 
+    PageLeft (the page moved on before a script had answered) carries them too.
+
     `accept`, when given, is called as `accept(index, step, result, done)` after each step that ran,
     before the next one starts, and may raise to stop the call there (the guard is still switched off).
     `claude_human.page_actions.run_actions` uses it to stop at a step whose answer is not the one it
@@ -1734,6 +1849,9 @@ def run_steps(part: str, steps, *, timeout: float = 120, step_timeout: float = 2
                 err.index, err.done = i, list(done)
                 raise err from e
             except (TimeoutError, RuntimeError) as e:
+                if isinstance(e, PageLeft):
+                    e.index, e.done = i, list(done)
+                    raise
                 if not isinstance(e, TimeoutError) and time.monotonic() < end:
                     raise
                 ceiling = whole_end <= began + own
