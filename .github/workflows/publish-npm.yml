@@ -2,65 +2,53 @@ name: Publish to npm
 
 # A tag expo-ntfy-v<version> releases @drkostas/expo-ntfy (js/), client-v<version> releases
 # @drkostas/claude-human-client (client/), and expo-adb-keeper-v<version> releases
-# @drkostas/expo-adb-keeper (adb-keeper/). The release is the package's npm pack tarball, attached to
-# a GitHub release of the tag, so an app can install it by URL and its lock file keeps the checksum.
-# When the repository variable NPM_PUBLISH is "true", the same tarball is also published to npm. npm
-# trusts this workflow (trusted publishing), so the job holds no token: npm checks the GitHub OIDC
-# identity and records provenance. Without that trust on npm's side, leave NPM_PUBLISH unset.
+# @drkostas/expo-adb-keeper (adb-keeper/). A run by hand releases the package it is given, and makes
+# the tag. The shared workflow asks GitHub and npm what they have of the version in package.json and
+# adds what is missing: a GitHub release with the npm pack tarball, so an app can install it by URL,
+# and the same tarball on npm. A run with nothing to add changes nothing.
+#
+# npm takes the publish through trusted publishing (OIDC), so the job holds no token. npmjs.com names
+# THIS file as the packages' trusted publisher, so renaming the file breaks it. Nothing goes to npm
+# unless the repository variable NPM_PUBLISH is "true". expo-adb-keeper is on GitHub only.
+#
+# The packages are their source, and the pull request's checks have tested them, so nothing is built
+# before packing.
 on:
   push:
     tags: ["expo-ntfy-v*", "client-v*", "expo-adb-keeper-v*"]
+  workflow_dispatch:
+    inputs:
+      package:
+        description: Which package to release
+        type: choice
+        options: [expo-ntfy, client, expo-adb-keeper]
 
 permissions:
   contents: write
   id-token: write
 
 jobs:
-  publish:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 24
-          registry-url: https://registry.npmjs.org
-      - run: npm install -g npm@^11.5.1
-      - name: Which package the tag names
-        run: |
-          case "${GITHUB_REF_NAME}" in
-            expo-ntfy-v*) echo "DIR=js" >> "$GITHUB_ENV"; echo "VERSION=${GITHUB_REF_NAME#expo-ntfy-v}" >> "$GITHUB_ENV" ;;
-            client-v*) echo "DIR=client" >> "$GITHUB_ENV"; echo "VERSION=${GITHUB_REF_NAME#client-v}" >> "$GITHUB_ENV" ;;
-            expo-adb-keeper-v*) echo "DIR=adb-keeper" >> "$GITHUB_ENV"; echo "VERSION=${GITHUB_REF_NAME#expo-adb-keeper-v}" >> "$GITHUB_ENV" ;;
-            *) echo "no package for ${GITHUB_REF_NAME}"; exit 1 ;;
-          esac
-      - name: The tag matches the package version
-        run: test "$(node -p "require('./${DIR}/package.json').version")" = "${VERSION}"
-      - name: Pack the package
-        working-directory: ${{ env.DIR }}
-        run: |
-          F=$(npm pack --json | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8"))[0].filename')
-          test -f "$F"
-          echo "TARBALL=$F" >> "$GITHUB_ENV"
-          echo "NAME=$(node -p "require('./package.json').name")" >> "$GITHUB_ENV"
-      - name: Attach the tarball to a GitHub release of the tag
-        working-directory: ${{ env.DIR }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-        run: |
-          URL="https://github.com/${REPO}/releases/download/${GITHUB_REF_NAME}/${TARBALL}"
-          {
-            echo "${NAME} ${VERSION}, packed with npm pack. Install it by URL:"
-            echo
-            echo "~~~bash"
-            echo "npm install ${URL}"
-            echo "~~~"
-            echo
-            echo "The changes are in CHANGELOG.md."
-          } > notes.md
-          gh release create "${GITHUB_REF_NAME}" "${TARBALL}" --repo "${REPO}" --verify-tag \
-            --title "${NAME} ${VERSION}" --notes-file notes.md
-      - name: Publish the same tarball to npm
-        if: vars.NPM_PUBLISH == 'true'
-        working-directory: ${{ env.DIR }}
-        run: npm publish "${TARBALL}" --provenance --access public
+  expo-ntfy:
+    if: startsWith(github.ref_name, 'expo-ntfy-v') || inputs.package == 'expo-ntfy'
+    uses: drkostas/claude-ops/.github/workflows/npm-release.yml@main
+    with:
+      directory: js
+      tag-prefix: expo-ntfy-v
+      before-pack: ""
+
+  client:
+    if: startsWith(github.ref_name, 'client-v') || inputs.package == 'client'
+    uses: drkostas/claude-ops/.github/workflows/npm-release.yml@main
+    with:
+      directory: client
+      tag-prefix: client-v
+      before-pack: ""
+
+  expo-adb-keeper:
+    if: startsWith(github.ref_name, 'expo-adb-keeper-v') || inputs.package == 'expo-adb-keeper'
+    uses: drkostas/claude-ops/.github/workflows/npm-release.yml@main
+    with:
+      directory: adb-keeper
+      tag-prefix: expo-adb-keeper-v
+      before-pack: ""
+      npm: false

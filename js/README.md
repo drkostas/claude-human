@@ -10,13 +10,15 @@ It has three parts.
 
 ## Install
 
-Each release is attached to the GitHub release of its tag, `expo-ntfy-v<version>`, and installs from there by URL:
-
 ```bash
-npm install https://github.com/drkostas/claude-human/releases/download/expo-ntfy-v0.2.0/drkostas-expo-ntfy-0.2.0.tgz
+npm install @drkostas/expo-ntfy
 ```
 
-Versions up to 0.1.1 are also on npm (`npm install @drkostas/expo-ntfy`).
+The same tarball is attached to the GitHub release of the version's tag, `expo-ntfy-v<version>`, and installs from there by URL:
+
+```bash
+npm install https://github.com/drkostas/claude-human/releases/download/expo-ntfy-v0.9.0/drkostas-expo-ntfy-0.9.0.tgz
+```
 
 It expects `expo`, `expo-notifications`, `react` and `react-native` in the app, and `expo-background-task` and `expo-task-manager` if you use the background poll.
 
