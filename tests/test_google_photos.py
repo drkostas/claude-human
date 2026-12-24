@@ -46,6 +46,7 @@ globalThis.fetch = async (url, opts) => {
     return { status: 200, text: async () => wrb(id, data) };
   }
   const x = LIB.find(y => y.url === url);
+  if (x && x.refuses && (x.refuses === 'all' || opts.credentials === 'include')) throw new TypeError('Failed to fetch');
   if (!x) return { status: 404, headers: { get: () => null }, arrayBuffer: async () => new ArrayBuffer(0) };
   return { status: 200, headers: { get: k => k === 'content-type' ? 'image/jpeg' : null }, arrayBuffer: async () => x.bytes.slice().buffer };
 };
@@ -214,6 +215,22 @@ def test_a_file_of_another_size_than_its_record_is_refused(tab):
     tab.add("AF1QipHHHHHHHHHHHHHHHHbad01", ms(2026, 10, 16), badsize=999)
     got = gp.fetch(tab, "AF1QipHHHHHHHHHHHHHHHHbad01", step_s=0.01, wait_s=20)
     assert got["ok"] is False and got["why"] == "size"
+
+
+def test_an_original_whose_server_refuses_cookies_is_read_without_them(tab):
+    tab.add("AF1QipIIIIIIIIIIIIIIIIheic1", ms(2026, 10, 17), refuses="cookies")
+    got = gp.fetch(tab, "AF1QipIIIIIIIIIIIIIIIIheic1", step_s=0.01, wait_s=20)
+    assert got["ok"] and got["data"] == b"jpeg bytes" and got["meta"]["without_cookies"] is True
+    plain = gp.fetch(tab, "AF1QipCCCCCCCCCCCCCCCCoct12", step_s=0.01, wait_s=20)
+    assert plain["ok"] and "without_cookies" not in plain["meta"], "the first request is the one with cookies"
+
+
+def test_an_original_the_browser_never_lets_the_page_read_names_the_server_and_no_address(tab):
+    tab.add("AF1QipJJJJJJJJJJJJJJJJheic2", ms(2026, 10, 18), refuses="all")
+    got = gp.fetch(tab, "AF1QipJJJJJJJJJJJJJJJJheic2", step_s=0.01, wait_s=20)
+    assert got["ok"] is False and got["why"] == "blocked" and got["meta"]["name"] == "IMG_eic2.jpg"
+    assert got["error"] == "Failed to fetch from originals.example.org, with cookies and without"
+    assert "capability" not in json.dumps(got), "the address opens the file for anyone who has it"
 
 
 def test_an_unknown_item_and_a_signed_out_tab_say_so(tab):

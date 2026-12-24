@@ -1,0 +1,1 @@
+`google_photos.fetch` reads an original again without cookies when the browser refuses the first request, which is what happens when the file's server lets any page read it. When both are refused it answers `blocked` with the file's name and the server, where it used to say only that the script stopped with an error.
