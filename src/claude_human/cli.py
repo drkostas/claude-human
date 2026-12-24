@@ -89,6 +89,8 @@ def build_parser() -> argparse.ArgumentParser:
     pg.add_argument("--width", type=int, default=390, help="CSS pixels (default 390, a phone; 1440 for a laptop)")
     pg.add_argument("--height", type=int, default=844, help="the first screen's height (default 844)")
     pg.add_argument("--first-screen", action="store_true", help="only the first screen, not the whole page")
+    pg.add_argument("--tallest", type=float, metavar="TIMES", help="draw the page as several pictures, each at most this many "
+                    "times as tall as it is wide, never cut through a line, a table row or a picture (OUT-1.png, OUT-2.png)")
     pg.add_argument("--scale", type=float, default=2.0, help="picture pixels per CSS pixel (default 2)")
     pg.add_argument("--dark", action="store_true", help="ask the page for its dark colours")
     pg.add_argument("--timeout", type=float, default=30.0, help="seconds the page may take to load (default 30)")
@@ -446,9 +448,11 @@ def main(argv: list[str] | None = None) -> int:
     if cmd == "page-picture":
         from . import page_picture  # noqa: PLC0415 - needs Playwright
         try:
-            out = page_picture.take(args.page, args.out, width=args.width, height=args.height,
-                                    whole=not args.first_screen, scale=args.scale, dark=args.dark,
-                                    timeout=args.timeout)
+            same = {"width": args.width, "height": args.height, "scale": args.scale, "dark": args.dark, "timeout": args.timeout}
+            if args.tallest is not None and args.first_screen:
+                raise ValueError("--first-screen draws one picture, so it does not go with --tallest")
+            out = (page_picture.take(args.page, args.out, whole=not args.first_screen, **same) if args.tallest is None
+                   else page_picture.take_parts(args.page, args.out, tallest=args.tallest, **same))
         except (ValueError, FileNotFoundError) as e:
             print(str(e), file=sys.stderr)
             return 2

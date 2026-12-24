@@ -152,3 +152,91 @@ def test_another_process_of_the_program_goes_on_while_a_picture_is_drawn(tmp_pat
         for p in other:
             os.killpg(p.pid, signal.SIGKILL)
             p.wait()
+
+
+def test_a_page_is_cut_between_things_into_parts_of_about_the_same_height():
+    lines = [(y, y + 20, 0) for y in range(0, 1000, 30)]
+    got = page_picture.cuts(lines, 1000, 400)
+    assert got == [(0, 325), (325, 655), (655, 1000)]
+    assert all(not (a < end < b) for _, end in got[:-1] for a, b, _ in lines)
+
+
+def test_a_page_that_just_fits_stays_whole_and_one_pixel_more_is_cut():
+    assert page_picture.cuts([(0, 190, 0), (210, 400, 0)], 400, 400) == [(0, 400)]
+    assert page_picture.cuts([(0, 190, 0), (210, 401, 0)], 401, 400) == [(0, 200), (200, 401)]
+
+
+def test_a_heading_goes_with_what_follows_it():
+    # the middle of the page is right under the heading, where the space is too
+    things = [(0, 270, 0), (280, 300, 1), (302, 320, 1), (330, 600, 0)]
+    assert page_picture.cuts(things, 600, 400) == [(0, 275), (275, 600)]
+    # the same page with plain words in the heading's place is cut there
+    assert page_picture.cuts([(a, b, 0) for a, b, _ in things], 600, 400)[0] == (0, 301)
+
+
+def test_a_part_begins_with_a_heading_where_one_is_in_reach():
+    # a picture, its caption, and then the next heading. The middle of the page is nearer to the caption
+    page = [(0, 280, 0), (290, 310, 0), (380, 400, 1), (410, 600, 0)]
+    assert page_picture.cuts(page, 600, 400) == [(0, 345), (345, 600)]
+    assert page_picture.cuts([(a, b, 0) for a, b, _ in page], 600, 400)[0] == (0, 285)
+
+
+def test_a_drawing_behind_the_whole_page_does_not_hide_the_spaces_on_it():
+    assert page_picture.cuts([(0, 900, 0), (0, 380, 0), (400, 900, 2)], 900, 600)[0] == (0, 390)
+
+
+def test_a_table_is_kept_whole_while_there_is_another_place_and_is_cut_between_its_rows_when_not():
+    rows = [(y, y + 30, 3 if y == 300 else 0) for y in range(300, 600, 30)]
+    page = [(0, 20, 0), (200, 220, 0), *rows, (620, 640, 0)]
+    assert page_picture.cuts(page, 640, 400)[0] == (0, 360), "the end of a row is nearest, and not the one under the head"
+    assert page_picture.cuts([*page, (300, 600, 2)], 640, 400)[0] == (0, 260)
+    # taller than a part, with its head at the top: it is cut between two rows, and not under the head
+    long = [(y, y + 30, 3 if y == 0 else 0) for y in range(0, 900, 30)]
+    got = page_picture.cuts([*long, (0, 900, 2)], 900, 400)
+    assert got == [(0, 300), (300, 600), (600, 900)]
+
+
+def test_a_thing_taller_than_a_part_is_cut_and_a_thin_strip_is_no_part():
+    assert page_picture.cuts([(0, 900, 0)], 900, 400) == [(0, 400), (400, 800), (800, 900)]
+    # a part of 25 pixels is a strip, so it is taken only when the picture after it would be cut otherwise
+    page = [(0, 20, 0), (30, 430, 0), (440, 850, 0)]
+    assert page_picture.cuts(page, 850, 420) == [(0, 25), (25, 435), (435, 850)]
+    assert page_picture.cuts(page, 850, 440) == [(0, 435), (435, 850)]
+    assert page_picture.cuts([], 500, 300) == [(0, 300), (300, 500)]
+    with pytest.raises(ValueError):
+        page_picture.cuts([], 500, 0)
+
+
+def test_a_long_page_is_drawn_in_parts_that_cut_no_picture(tmp_path):
+    pytest.importorskip("playwright.sync_api")
+    f = tmp_path / "p.html"
+    red, blue = ("<div style='height:40px'></div><h2 style='margin:0'>A name</h2><img style='display:block;width:390px;height:500px' "
+                 f"src=\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'%3E%3Crect width='999' height='999' fill='{c}'/%3E%3C/svg%3E\">"
+                 for c in ("red", "blue"))
+    f.write_text("<!doctype html><body style='margin:0'>" + red + blue + "</body>")
+    try:
+        got = page_picture.take_parts(str(f), str(tmp_path / "p.png"), tallest=1.8, scale=1)
+    except Exception as e:
+        if "playwright install chromium" in str(e):
+            pytest.skip("Playwright has no browser installed")
+        raise
+    assert [os.path.basename(p) for p in got["paths"]] == ["p-1.png", "p-2.png"] and not (tmp_path / "p.png").exists()
+    first, second = got["heights"]
+    assert 500 < first < 610 and (got["width"], got["cut"]) == (390, False)
+    assert _pixel(tmp_path / "p-1.png", 200, first - 60)[:3] == (255, 0, 0)
+    assert _pixel(tmp_path / "p-2.png", 380, 2) == (255, 255, 255), "the second begins with the space above its name"
+    assert _pixel(tmp_path / "p-2.png", 200, second - 5) == (0, 0, 255)
+
+
+def test_a_page_wider_than_the_phone_is_drawn_as_wide_as_it_is(tmp_path):
+    pytest.importorskip("playwright.sync_api")
+    f = tmp_path / "p.html"
+    f.write_text(PAGE.format("height:300px;width:700px"))
+    try:
+        got = page_picture.take_parts(str(f), str(tmp_path / "p.png"), scale=1)
+    except Exception as e:
+        if "playwright install chromium" in str(e):
+            pytest.skip("Playwright has no browser installed")
+        raise
+    assert got["paths"] == [str(tmp_path / "p.png")] and got["width"] == 700
+    assert struct.unpack(">II", (tmp_path / "p.png").read_bytes()[16:24])[0] == 700

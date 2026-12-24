@@ -266,6 +266,7 @@ address, into a PNG the way a phone shows it, with no window and none of your si
 ```bash
 claude-human brave read-many urls.txt read.js answers.jsonl --pace 5
 claude-human page-picture report.html report.png --width 390
+claude-human page-picture report.html report.png --tallest 2   # report-1.png, report-2.png ... for a chat
 ```
 
 `brave has-login` reads only the address column of a copy of each profile's login store, never a

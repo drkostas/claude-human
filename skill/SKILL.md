@@ -329,6 +329,8 @@ passwords, never in one of their windows. The script may be async and assigns it
   read. When it stops (exit 1), the same command goes on from there.
 - `page-picture PAGE OUT.png` draws a local HTML file or an address with an empty browser profile. Look at the
   picture before you show anyone the page. `wide` in its answer means the page scrolls sideways at that width.
+  A messaging app makes one long picture too narrow to read, so for a chat draw the page with `--tallest 2`. It gives
+  several pictures, none cut through a line, a table row or a picture.
 - `library-paper DOI --out DIR --proxy URL` saves one paper's PDF through the library the person belongs to. Try a
   free copy first. Exit 3 means `bot_check`, so the site wants to see a person. Never try to pass the check. The
   window stays open, so hand it to the person, and run the same command with `--window ID` after they passed it.
