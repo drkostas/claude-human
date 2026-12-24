@@ -1,5 +1,7 @@
 """by_hand: a text that tells the person to act by hand is found; a question, a quote and a sentence
 where someone else acts are not."""
+import pytest
+
 from claude_human.tasks import HandAsk, by_hand, hand_ask
 
 
@@ -138,3 +140,26 @@ def test_a_description_of_a_control_is_not_an_ask():
     # the same verbs followed by what to act on stay instructions
     assert by_hand("Long press the left button.") is not None
     assert by_hand("Press Decline.") is not None
+
+
+@pytest.mark.parametrize("text", [
+    "- run-club names two of its members.",
+    "Open-source projects keep their own pages.",
+    "It does not open by itself, and you can open it again at any time.",
+    "You can install it again later.",
+])
+def test_a_hyphenated_name_and_what_stays_possible_are_not_asks(text):
+    assert hand_ask(text) is None
+
+
+@pytest.mark.parametrize("text, verb", [
+    ("Run the club script.", "Run"),
+    ("Long-press the icon.", "Long-press"),
+    ("You can open the page now.", "open"),
+    ("You can open the page again and tap Allow at any time.", "open"),
+    ("You can open it again later, but please tap Allow.", "open"),
+    ("Can you open it again later?", "open"),
+    ("Please open it again.", "open"),
+])
+def test_an_act_beside_a_name_or_a_later_time_is_still_an_ask(text, verb):
+    assert hand_ask(text).verb == verb

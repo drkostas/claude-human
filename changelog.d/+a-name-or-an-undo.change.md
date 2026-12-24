@@ -1,0 +1,1 @@
+A question that names a hyphenated project ("run-club names two members") or says that a choice can be undone ("you can open it again at any time") is no longer read as an instruction to act by hand. A second act in the same sentence still is one.
