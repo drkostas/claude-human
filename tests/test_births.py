@@ -110,12 +110,14 @@ class Browser:
     """The windows a browser has, as `osa` answers for them. `stuck` ones do not close."""
 
     def __init__(self, monkeypatch, open_, stuck=()):
-        self.open, self.stuck, self.asked = set(open_), set(stuck), []
+        self.open, self.stuck, self.asked, self.used = set(open_), set(stuck), [], {}
         monkeypatch.setattr(brave, "osa", self.osa)
         monkeypatch.setattr(brave, "_read_window_ids", lambda *a, **k: set(self.open))
         monkeypatch.setattr(brave, "blocked_by", lambda *a, **k: None)
 
     def osa(self, script, *a, **k):
+        if "count of tabs" in script:
+            return 0, self.used.get(script.split("whose id is ")[1].split(")")[0], "1,99,true")
         if "to close (first window whose id is " in script:
             w = script.split("whose id is ")[1].rstrip(")")
             self.asked.append(w)
@@ -284,7 +286,96 @@ def test_yabai_is_told_where_the_window_goes_before_it_is_made(monkeypatch):
     opens(desktop="D-9")
     assert said == ["made", "made"], "no desktop asked for, and one that is gone"
     said.clear()
-    monkeypatch.setattr(brave, "_make_window", lambda *a: 1 / 0)
     with pytest.raises(ZeroDivisionError):
-        opens(desktop="D-1")
+        brave.new_window(ids=lambda: set(), yids=lambda: None, make=lambda: 1 / 0, desktop="D-1")
     assert said[-1].startswith("rule --remove "), "the rule never waits for a window of the person's"
+    # reading what is open takes seconds on a busy machine, and a window the person opens then is not this rule's
+    said.clear()
+    brave.new_window(ids=lambda: said.append("listed") or set(ids), yids=lambda: said.append("yabai") and None, make=make,
+                     step=0.01, desktop="D-1")
+    assert [s.split(" label=")[0] for s in said][:4] == ["listed", "yabai", "rule --add --one-shot", "made"]
+    # a profile's window comes up after the call, so the rule stands until it is there
+    said.clear()
+    monkeypatch.setattr(brave, "_open_in_profile", lambda *a: said.append("asked") or ids.add("300"))
+    brave.new_window(ids=lambda: said.append("listed") or set(ids), yids=lambda: None, step=0.01, desktop="D-1", profile="P")
+    assert [s.split(" ")[0] for s in said] == ["listed", "rule", "asked", "listed", "rule"]
+
+
+def _two_at_once(monkeypatch, *, ours, corner=(10.0, 10.0), front="D-0"):
+    """The person opens window 42 in the moment the script opens 41. `ours` is the desktop yabai put the script's on."""
+    from claude_human import desktops
+    moved, yours = [], 7 if ours != 7 else 1
+    monkeypatch.setattr(desktops, "expect", lambda *a, **k: "x")
+    monkeypatch.setattr(desktops, "unexpect", lambda *a, **k: None)
+    monkeypatch.setattr(desktops, "all_windows", lambda **k: [
+        {"id": 7, "app": brave.APP, "space": 7, "title": "", "frame": {"x": 1, "y": 1, "w": 5, "h": 5}},
+        {"id": 41, "app": brave.APP, "space": ours, "title": "", "frame": {"x": 10, "y": 10, "w": 5, "h": 5}},
+        {"id": 42, "app": brave.APP, "space": yours, "title": "", "frame": {"x": 32, "y": 32, "w": 5, "h": 5}}])
+    monkeypatch.setattr(desktops, "query", lambda *a, **k: [{"uuid": "D-0", "index": 1, "has-focus": front == "D-0"},
+                                                            {"uuid": "D-1", "index": 7, "has-focus": front == "D-1"}])
+    monkeypatch.setattr(brave, "window_origin", lambda *a, **k: corner)
+    monkeypatch.setattr(desktops, "move_window", lambda w, d, **k: moved.append((w, d)) or ("success", ""))
+    ids = {"100"}
+    got = brave.new_window(ids=lambda: set(ids), yids=lambda: {7} | ({41, 42} if "200" in ids else set()),
+                           make=lambda: ids.add("200") or "200", step=0.01, desktop="D-1")
+    return got, moved
+
+
+def test_a_window_the_person_opens_in_that_moment_stays_where_they_are(monkeypatch):
+    assert _two_at_once(monkeypatch, ours=1) == (("200", 41), [(42, "D-0"), (41, "D-1")]), "the rule took the person's"
+    assert _two_at_once(monkeypatch, ours=7) == (("200", 41), [(41, "D-1")]), "the rule took the script's"
+    assert _two_at_once(monkeypatch, ours=1, corner=None) == (("200", None), [(42, "D-0")]), "neither is hidden in doubt"
+    assert _two_at_once(monkeypatch, ours=1, front="D-1") == (("200", 41), [(41, "D-1")]), "the person is on that desktop"
+
+
+def test_a_window_that_opens_while_the_list_is_read_keeps_its_record(monkeypatch):
+    # the list was taken before the window was there, and its file was there when the files were read
+    births.born("1", brave.APP, lasts="process")
+    monkeypatch.setattr(brave, "_read_window_ids", lambda *a, **k: set())
+    assert births.windows() == [] and _record("1")["window"] == "1"
+    births.change("1", at=time.time() - births.YOUNG - 1)
+    assert births.windows() == [] and not (births.folder() / "1.json").exists(), "a window that is gone loses it"
+
+
+@pytest.mark.parametrize("said,why", [("2,99,true", "it holds 2 tabs"), ("1,1,true", "it has the focus"),
+                                      ("missing value", "the browser did not say what it holds")])
+def test_a_window_the_person_took_over_stays(monkeypatch, capsys, said, why):
+    b = Browser(monkeypatch, {"1", "2"})
+    b.used["1"] = said
+    births.born("1", brave.APP, lasts="over")
+    births.born("2", brave.APP, lasts="over")
+    got = births.close_left()
+    assert [(r["window"], r["closed"], r.get("stays")) for r in got] == [("1", None, why), ("2", True, None)]
+    assert b.open == {"1"} and births.main(["--close-left"]) == 0, "it is no failure"
+    b.used["1"] = "1,1,false"
+    births.close_left()
+    assert b.open == set(), "the browser's front window has no focus while the person is in another app"
+
+
+def test_a_window_that_a_run_goes_on_in_is_not_closed(monkeypatch, tmp_path):
+    b = Browser(monkeypatch, {"7"})
+    births.born("7", brave.APP, lasts="over")
+    brave.keep("me", "7", None, state=tmp_path)
+    seen = []
+
+
+    def at_work(*a, **k):
+        seen.append(births.close_left())
+        return "true"
+    _run(monkeypatch, state=tmp_path)                 # sets the stand-ins, and closes its own window
+    b.open = {"7"}
+    for how in ({"key": "me", "keep_open": True}, {"window": "7"}):
+        births.born("7", brave.APP, lasts="over")
+        brave.keep("me", "7", None, state=tmp_path)
+        monkeypatch.setattr(brave, "js_in", at_work)
+        brave.run("-", "1", state=tmp_path, **how)
+        assert seen and all(s == [] for s in seen), how
+        seen.clear()
+    assert b.open == set(), "the last step of the kept window closes it"
+
+
+def test_a_run_that_starts_between_the_look_and_the_close_is_seen(monkeypatch):
+    b = Browser(monkeypatch, {"1"})
+    births.born("1", brave.APP, lasts="over")
+    got = births.close_left(used=lambda w: births.change(w, lasts="kept") and None)
+    assert got[0]["stays"] == "another run works in it now" and b.open == {"1"}

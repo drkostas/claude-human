@@ -210,7 +210,8 @@ claude-human brave windows --close-left   # close those, and say what came of ea
 ```
 
 A run closes its own window, and also when a time limit or a closed terminal ends it. `--close-left` is for the one that
-was killed outright, or whose close did not work, so run it now and then from a scheduler. A `--keep-open` window is never one
+was killed outright, or whose close did not work, so run it now and then from a scheduler. It leaves a window
+alone that has the focus or more than one tab, because the person may work in it by now, and says so. A `--keep-open` window is never one
 of them. `CLAUDE_HUMAN_OPENER` names who opens the windows of a process (by default the tmux session), and
 `CLAUDE_HUMAN_DESKTOP` is the uuid of the desktop they open on, which needs yabai.
 
