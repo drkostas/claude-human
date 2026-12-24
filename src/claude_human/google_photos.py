@@ -59,6 +59,7 @@ WHY = {
     "no_original": "Google Photos gave no address for this item's original file",
     "too_big": "the file is larger than the most this fetch takes",
     "download": "the original file did not download",
+    "blocked": "the browser did not let the page read the original file from the server it is on",
     "size": "the downloaded file is not the size Google Photos gives for it",
     "script": "the script stopped with an error in the page",
     "timeout": "the script did not finish in time",
@@ -122,14 +123,18 @@ _FETCH = r"""(function(){var T=__GP_TOKEN__,ID=__GP_ID__,MAX=__GP_MAX__,READ=__G
  if(meta.size&&meta.size>MAX){fail('too_big',{meta:meta});return}
  var info=await rpc('VrseUb',[ID,null,null,1]);var url=info&&info[1];
  if(typeof url!=='string'||url.indexOf('https://')!==0){fail('no_original',{meta:meta});return}
- var r=await fetch(url,{credentials:'include'});url=null;
+ var host=new URL(url).host,said=null,bare=false,r;
+ try{r=await fetch(url,{credentials:'include'})}catch(e){said=String(e&&e.message||e).slice(0,60)}
+ if(!r){bare=true;try{r=await fetch(url,{credentials:'omit'})}catch(e){
+  fail('blocked',{meta:meta,error:said+' from '+host.slice(0,60)+', with cookies and without'});return}}
+ url=null;
  if(r.status!==200){fail('download',{meta:meta,status:r.status});return}
  meta.mimetype=(r.headers.get('content-type')||'').split(';')[0]||null;
  var data=new Uint8Array(await r.arrayBuffer());
  if(data.length>MAX){fail('too_big',{meta:meta});return}
  if(meta.size&&data.length!==meta.size){fail('size',{meta:meta,length:data.length});return}
  var h=new Uint8Array(await crypto.subtle.digest('SHA-256',data)),hex='';for(var i=0;i<h.length;i++)hex+=('0'+h[i].toString(16)).slice(-2);
- meta.sha256=hex;W[T]={state:'ready',meta:meta,length:data.length,data:data};
+ meta.sha256=hex;if(bare)meta.without_cookies=true;W[T]={state:'ready',meta:meta,length:data.length,data:data};
 }catch(e){caught(e)}})();
 return JSON.stringify({started:true});})()"""
 
@@ -222,7 +227,8 @@ def _at(ms, zone) -> str | None:
 def _public(item: dict) -> dict:
     return {"id": item.get("id"), "name": item.get("name"), "taken": taken_at(item),
             "size": item.get("size"), "width": item.get("width"), "height": item.get("height"),
-            **({"mimetype": item["mimetype"]} if item.get("mimetype") else {})}
+            **({"mimetype": item["mimetype"]} if item.get("mimetype") else {}),
+            **({"without_cookies": True} if item.get("without_cookies") else {})}
 
 
 def _wait(js, token: str, wait_s: float, step_s: float, sleep, clock) -> dict:
@@ -289,7 +295,12 @@ def fetch(js, media_id: str, *, max_bytes: int = MAX_BYTES, wait_s: float = 120.
 
     {"ok": True, "data": bytes, "meta": {id, name, taken, size, width, height, mimetype, sha256}} or
     {"ok": False, "why": <a WHY key>, "said": <its words>, ...}. The file is dropped from the page
-    whatever happens."""
+    whatever happens.
+
+    A server that lets any page read its files answers with a wildcard, and a browser then refuses a
+    request that carries cookies. So a refused read is tried once more without them, and `meta` says
+    `without_cookies` when that one worked. When both are refused, `why` is `blocked` and `error` names
+    the server, never the file's address."""
     token = secrets.token_hex(8)
     started = load(js(fetch_js(token, media_id, max_bytes=max_bytes)))
     if not (started or {}).get("started"):
