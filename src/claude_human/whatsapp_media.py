@@ -28,6 +28,10 @@ note): it takes the one message with a file sent in it, and when there are sever
 names each one (its id, type, file name and time), so the caller can ask again by id. Every fetch says
 the message's id.
 
+`listed(js, chat, since, until)` downloads nothing. It names every message with a file sent in a chat in a
+time window, each with its id, type, file name and time, so a caller can show which messages have a file and
+then ask for one by its id.
+
 Nothing here sends, opens a chat, marks a message read or presses anything.
 """
 from __future__ import annotations
@@ -58,6 +62,9 @@ MAX_BYTES = 64 * 1024 * 1024
 #: the widest time window a message is looked for in, in seconds
 SENT_SPAN_MAX = 86400
 
+#: the most messages `listed` names, the newest of the window
+LISTED_MAX = 200
+
 #: the bytes one chunk call returns as base64, the size page_file reads with (a browser's automation answers in one string)
 CHUNK = page_file.CHUNK
 
@@ -83,7 +90,7 @@ _CHAT = re.compile(r"^[0-9A-Za-z.:-]{3,64}$")
 _MESSAGE_ID = re.compile(r"^[0-9A-Za-z]{8,64}$")
 _TOKEN = re.compile(r"^[0-9a-f]{8,32}$")
 
-_START = r"""(function(){var T=__WA_TOKEN__,CHAT=__WA_CHAT__,ID=__WA_ID__,NAME=__WA_NAME__,SENT=__WA_SENT__,MAX=__WA_MAX__,SV=__WA_SERVERS__,INFO=__WA_INFO__,HOST=__WA_HOST__;
+_START = r"""(function(){var T=__WA_TOKEN__,CHAT=__WA_CHAT__,ID=__WA_ID__,NAME=__WA_NAME__,SENT=__WA_SENT__,LIST=__WA_LIST__,MAX=__WA_MAX__,SV=__WA_SERVERS__,INFO=__WA_INFO__,HOST=__WA_HOST__;
 var W=window.__waMedia=window.__waMedia||{};W[T]={state:'running'};
 function b64(s){var b=atob(s);var u=new Uint8Array(b.length);for(var i=0;i<b.length;i++)u[i]=b.charCodeAt(i);return u}
 function same(a,b){if(a.length!==b.length)return false;for(var i=0;i<a.length;i++)if(a[i]!==b[i])return false;return true}
@@ -104,11 +111,13 @@ function each(st,range,f){return new Promise(function(ok,no){var c=st.openCursor
   else{await each(st(),IDBKeyRange.bound(pre,pre+'￿'),function(k,v){if(v&&v.filename===NAME)hits.push({k:k,v:v})})}}}
  db.close();
  function mid(k){var p=String(k).split('_');return p.length>2?p[2]:null}
+ function named(h){return {id:mid(h.k),type:h.v.type||null,filename:h.v.filename||null,sent_at:h.v.t||null}}
+ if(LIST){hits.sort(function(a,b){return (a.v.t||0)-(b.v.t||0)});
+  W[T]={state:'ready',found:hits.length,files:hits.slice(-LIST).map(named)};return}
  if(!hits.length){fail('no_record');return}
  if(ID&&hits.length>1){fail('ambiguous',{matches:hits.length});return}
  if(SENT&&hits.length>1){hits.sort(function(a,b){return (a.v.t||0)-(b.v.t||0)});
-  fail('ambiguous',{matches:hits.length,candidates:hits.slice(0,10).map(function(h){
-   return {id:mid(h.k),type:h.v.type||null,filename:h.v.filename||null,sent_at:h.v.t||null}})});return}
+  fail('ambiguous',{matches:hits.length,candidates:hits.slice(0,10).map(named)});return}
  hits.sort(function(a,b){return (b.v.t||0)-(a.v.t||0)});var rec=hits[0].v;
  var meta={id:mid(hits[0].k),type:rec.type||null,mimetype:rec.mimetype||null,filename:rec.filename||null,size:rec.size||null,
   sent_at:rec.t||null,filehash:rec.filehash||null,matches:hits.length};
@@ -158,17 +167,17 @@ def _token(token: str) -> str:
     return json.dumps(token)
 
 
-def _sent(sent) -> list[int] | None:
-    """A time window as [since, until) in whole seconds, or None. At most a day wide."""
+def _sent(sent, span: int | None = SENT_SPAN_MAX) -> list[int] | None:
+    """A time window as [since, until) in whole seconds, or None. At most `span` seconds wide, when given."""
     if sent is None:
         return None
     if not isinstance(sent, (tuple, list)) or len(sent) != 2 \
             or not all(isinstance(x, int) and not isinstance(x, bool) for x in sent):
         raise ValueError("a time window is (since, until) in whole seconds")
     since, until = sent
-    if since < 0 or until <= since or until - since > SENT_SPAN_MAX:
-        raise ValueError(f"a time window starts at 0 or later, ends after it starts and spans at most "
-                         f"{SENT_SPAN_MAX} seconds")
+    if since < 0 or until <= since or (span is not None and until - since > span):
+        raise ValueError("a time window starts at 0 or later and ends after it starts"
+                         + (f", and spans at most {span} seconds" if span is not None else ""))
     return [since, until]
 
 
@@ -177,18 +186,34 @@ def start_js(token: str, chat: str, *, message_id: str | None = None, name: str 
     """The script that starts fetching one message's file in the page. Exactly one of `message_id`,
     `name` and `sent` names the message. Every value goes in as JSON, and a chat or message id that is
     not one is refused here, before any script runs."""
-    if not _CHAT.match(str(chat)) or "@" in str(chat):
-        raise ValueError("a chat is its id without the server, the part before the @")
     if sum(x is not None for x in (message_id, name, sent)) != 1:
         raise ValueError("name the message one way: by its id, its file name or the time it was sent")
     window = _sent(sent)
+    _chat(chat)
     if message_id is not None and not _MESSAGE_ID.match(str(message_id)):
         raise ValueError("a message id is 8 to 64 letters and digits")
     if name is not None and not (0 < len(str(name)) <= 255):
         raise ValueError("a file name is 1 to 255 characters")
+    return _started(token, chat, message_id=message_id, name=name, window=window, max_bytes=max_bytes)
+
+
+def list_js(token: str, chat: str, since: int, until: int, *, limit: int = LISTED_MAX) -> str:
+    """The script that lists the messages with a file sent in one chat from `since` up to `until` (whole seconds,
+    any width), the newest `limit` of them. It reads WhatsApp Web's own records and downloads nothing."""
+    _chat(chat)
+    return _started(token, chat, window=_sent((since, until), None), limit=max(1, min(int(limit), LISTED_MAX)))
+
+
+def _chat(chat: str) -> None:
+    if not _CHAT.match(str(chat)) or "@" in str(chat):
+        raise ValueError("a chat is its id without the server, the part before the @")
+
+
+def _started(token: str, chat: str, *, message_id: str | None = None, name: str | None = None,
+             window: list[int] | None = None, max_bytes: int = MAX_BYTES, limit: int = 0) -> str:
     return _fill(_START, {"__WA_TOKEN__": _token(token), "__WA_CHAT__": json.dumps(chat),
                           "__WA_ID__": json.dumps(message_id), "__WA_NAME__": json.dumps(name),
-                          "__WA_SENT__": json.dumps(window),
+                          "__WA_SENT__": json.dumps(window), "__WA_LIST__": str(limit),
                           "__WA_MAX__": str(int(max_bytes)), "__WA_SERVERS__": json.dumps(list(SERVERS)),
                           "__WA_INFO__": json.dumps(INFO), "__WA_HOST__": json.dumps(MEDIA_HOST)})
 
@@ -220,6 +245,42 @@ def safe_name(name: str | None, fallback: str = "attachment") -> str:
     return text
 
 
+def _result(js, token: str, wait_s: float, step_s: float, sleep, clock) -> dict:
+    """What the work under `token` came to, asked every `step_s` until it ends or `wait_s` is over."""
+    end = clock() + wait_s
+    got = load(js(poll_js(token))) or {}
+    while got.get("state") in ("running", None) and clock() < end:
+        sleep(step_s)
+        got = load(js(poll_js(token))) or {}
+    return got
+
+
+def _failed(got: dict) -> dict:
+    why = got.get("why") if got.get("state") == "failed" and got.get("why") in WHY else "timeout"
+    return {"ok": False, "why": why, "said": WHY[why],
+            **{k: got[k] for k in ("meta", "matches", "candidates", "status", "error") if k in got}}
+
+
+def listed(js, chat: str, since: int, until: int, *, limit: int = LISTED_MAX, wait_s: float = 20.0,
+           step_s: float = 0.25, sleep=time.sleep, clock=time.monotonic) -> dict:
+    """The messages with a file sent in one chat from `since` up to `until`, in whole seconds, through `js` as
+    `fetch` takes it. Nothing is downloaded.
+
+    {"ok": True, "files": [{id, type, filename, sent_at}, ...], "found": how many there were}, oldest first and
+    at most the newest `limit`, or {"ok": False, "why", "said"}. No file in the window is an empty list."""
+    token = secrets.token_hex(8)
+    started = load(js(list_js(token, chat, since, until, limit=limit)))
+    if not (started or {}).get("started"):
+        return {"ok": False, "why": "no_answer", "said": WHY["no_answer"]}
+    try:
+        got = _result(js, token, wait_s, step_s, sleep, clock)
+        if got.get("state") != "ready":
+            return _failed(got)
+        return {"ok": True, "files": got.get("files") or [], "found": int(got.get("found") or 0)}
+    finally:
+        js(clear_js(token))
+
+
 def fetch(js, chat: str, *, message_id: str | None = None, name: str | None = None,
           sent: tuple[int, int] | None = None, max_bytes: int = MAX_BYTES, wait_s: float = 120.0, chunk: int = CHUNK, step_s: float = 1.0,
           sleep=time.sleep, clock=time.monotonic) -> dict:
@@ -234,17 +295,9 @@ def fetch(js, chat: str, *, message_id: str | None = None, name: str | None = No
     if not (started or {}).get("started"):
         return {"ok": False, "why": "no_answer", "said": WHY["no_answer"]}
     try:
-        end = clock() + wait_s
-        got = load(js(poll_js(token))) or {}
-        while got.get("state") in ("running", None) and clock() < end:
-            sleep(step_s)
-            got = load(js(poll_js(token))) or {}
-        state = got.get("state")
-        if state != "ready":
-            why = got.get("why") if state == "failed" and got.get("why") in WHY else "timeout"
-            out = {"ok": False, "why": why, "said": WHY[why]}
-            out.update({k: got[k] for k in ("meta", "matches", "candidates", "status", "error") if k in got})
-            return out
+        got = _result(js, token, wait_s, step_s, sleep, clock)
+        if got.get("state") != "ready":
+            return _failed(got)
         meta = {k: v for k, v in (got.get("meta") or {}).items() if k != "filehash"}
         length = int(got.get("length") or 0)
         want = base64.b64decode((got.get("meta") or {}).get("filehash") or "")

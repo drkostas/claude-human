@@ -268,6 +268,45 @@ def test_no_file_sent_in_the_window_is_no_record(tab):
     assert not got["ok"] and got["why"] == "no_record"
 
 
+def _listed(tab, chat, since, until, **kw):
+    return wm.listed(tab, chat, since, until, step_s=0.01, **kw)
+
+
+def test_the_messages_with_a_file_in_a_window_are_listed_and_nothing_is_downloaded(tab):
+    tab.add(f"true_{ONE}@c.us_3EB0PPPPPPPPPPPPPPPP21", type="image", name=None, text="a", t=3000)
+    tab.add(f"false_{ONE}@c.us_3EB0PPPPPPPPPPPPPPPP22", type="document", name="c.pdf", text="b", t=2000)
+    tab.add(f"false_{ONE}@c.us_3EB0PPPPPPPPPPPPPPPP23", type="image", name=None, text="the end is left out", t=4000)
+    tab.add(f"false_{GROUP}@g.us_3EB0PPPPPPPPPPPPPPPP24_1@lid", type="image", name=None, text="another chat", t=2500)
+    tab("put(" + json.dumps(f"false_{ONE}@c.us_3EB0PPPPPPPPPPPPPPPP25") + ",{type:'chat',t:2600})")
+    tab("window.__asked=0;const real=globalThis.fetch;globalThis.fetch=u=>{window.__asked++;return real(u)};'ok'")
+    assert _listed(tab, ONE, 2000, 4000) == {"ok": True, "found": 2, "files": [
+        {"id": "3EB0PPPPPPPPPPPPPPPP22", "type": "document", "filename": "c.pdf", "sent_at": 2000},
+        {"id": "3EB0PPPPPPPPPPPPPPPP21", "type": "image", "filename": None, "sent_at": 3000}]}
+    assert tab("String(window.__asked)") == "0"
+    assert tab("String(Object.keys(window.__waMedia).length)") == "0"
+
+
+def test_a_long_list_keeps_the_newest_and_says_how_many_there_were(tab):
+    for n in range(4):
+        tab.add(f"true_{ONE}@c.us_3EB0QQQQQQQQQQQQQQQQ3{n}", type="image", name=None, text=str(n), t=100 + n)
+    got = _listed(tab, ONE, 0, 10 * 86400, limit=2)
+    assert got["found"] == 4 and [f["sent_at"] for f in got["files"]] == [102, 103]
+
+
+def test_a_window_with_no_file_is_an_empty_list_and_a_missing_store_is_not(tab):
+    assert _listed(tab, ONE, 0, 10) == {"ok": True, "files": [], "found": 0}
+    tab("noStore()")
+    got = _listed(tab, ONE, 0, 10)
+    assert not got["ok"] and got["why"] == "no_store"
+
+
+def test_a_list_refuses_a_bad_chat_or_window_before_any_script():
+    for chat, since, until in ((f"{ONE}@c.us", 0, 9), ("a\"b", 0, 9), (ONE, 9, 9), (ONE, -1, 9)):
+        with pytest.raises(ValueError):
+            wm.list_js("0123abcd", chat, since, until)
+    assert wm.listed(lambda script: None, ONE, 0, 9)["why"] == "no_answer"
+
+
 def test_a_file_name_fetch_says_the_message_id_too(tab):
     tab.add(f"false_{GROUP}@g.us_3EB0OOOOOOOOOOOOOOOO20_1@lid", type="document", name="o.pdf", text="o", t=1)
     got = _fetch(tab, GROUP, name="o.pdf")
