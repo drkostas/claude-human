@@ -185,3 +185,35 @@ def test_focus_window_is_true_only_once_yabai_says_the_window_has_the_focus(fake
     assert ["window", "7", "--focus"] in fake.commands
     fake.focus_works = False
     assert desktops.focus_window(8) is False, "an exit 0 with the focus elsewhere is not a focus"
+
+
+class Skylight:
+    """Stands in for macOS's own library: `state` holds what it says of each window (0, 1, or nothing written)."""
+
+    def __init__(self, state, connection=7):
+        self.state, self.connection = state, connection
+
+    def SLSMainConnectionID(self):
+        return self.connection
+
+    def SLSWindowIsOrderedIn(self, connection, window, answer):
+        if window.value not in self.state:
+            return 1000
+        if self.state[window.value] is not None:
+            answer._obj.value = self.state[window.value]
+        return 0
+
+
+def test_a_window_that_is_kept_hidden_is_told_from_one_on_another_desktop(monkeypatch):
+    monkeypatch.setattr(desktops.ctypes, "CDLL", lambda _path: Skylight({1: 1, 2: 0, 3: None}))
+    assert desktops.shown([1, 2, 3, 4]) == {1: True, 2: False, 3: None, 4: None}
+
+
+def test_without_a_session_or_the_call_nothing_is_called_hidden(monkeypatch):
+    monkeypatch.setattr(desktops.ctypes, "CDLL", lambda _path: Skylight({1: 0}, connection=0))
+    assert desktops.shown([1]) == {1: None}
+    monkeypatch.setattr(desktops.ctypes, "CDLL", lambda _path: object())
+    assert desktops.shown([1]) == {1: None}
+    monkeypatch.undo()
+    assert desktops.shown([1], library="/no/such/library") == {1: None}
+    assert desktops.shown([]) == {}
