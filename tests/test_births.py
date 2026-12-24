@@ -1,17 +1,21 @@
 """A browser window that is written down when it opens, so that one whose script was killed is found and closed."""
+import contextlib
 import json
 import os
 import signal
 import subprocess
 import sys
 import textwrap
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
 
 from claude_human import births, brave
 
+REAL_START = births.browser_started       # before the fixture puts a stand-in there
 HERE = Path(__file__).resolve().parents[1] / "src"
 
 
@@ -254,7 +258,7 @@ def test_a_number_the_browser_gave_before_it_was_started_anew_is_no_record(monke
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="when a process started is read from macOS")
 def test_when_the_browser_started_is_read_from_its_process(monkeypatch):
-    monkeypatch.undo()
+    monkeypatch.setattr(births, "browser_started", REAL_START)
     monkeypatch.setattr(births.subprocess, "run",
                         lambda *a, **k: subprocess.CompletedProcess(a, 0, f"{os.getpid()}\n"))
     assert 0 < time.time() - births.browser_started("Any Browser") < 3600
@@ -328,6 +332,63 @@ def test_a_window_the_person_opens_in_that_moment_stays_where_they_are(monkeypat
     assert _two_at_once(monkeypatch, ours=1, front="D-1") == (("200", 41), [(41, "D-1")]), "the person is on that desktop"
 
 
+def test_two_scripts_at_once_never_move_each_others_window(monkeypatch):
+    # each thread is a script with a window of its own; `meet` holds both between their first listing and their window
+    from claude_human import desktops
+    ids, places, rules, moved, meet = {"100"}, {}, [], [], threading.Barrier(2)
+    monkeypatch.setattr(desktops, "expect", lambda *a, **k: rules.append(7) or "x")
+    monkeypatch.setattr(desktops, "unexpect", lambda *a, **k: None)
+    monkeypatch.setattr(desktops, "query", lambda *a, **k: [{"uuid": "D-0", "index": 1, "has-focus": True},
+                                                            {"uuid": "D-1", "index": 7, "has-focus": False}])
+    monkeypatch.setattr(desktops, "all_windows", lambda **k: [
+        {"id": w, "app": brave.APP, "space": s, "title": "", "frame": {"x": w, "y": w, "w": 5, "h": 5}}
+        for w, s in dict(places).items()])
+    monkeypatch.setattr(desktops, "move_window", lambda w, d, **k: moved.append((w, d)) or ("success", ""))
+    monkeypatch.setattr(brave, "window_origin", lambda w, *a, **k: (float(w) - 160, float(w) - 160))
+
+    def script(number):
+        def make():
+            with contextlib.suppress(threading.BrokenBarrierError):
+                meet.wait(0.5)
+            places[number - 160] = rules.pop() if rules else 1
+            ids.add(str(number))
+            time.sleep(0.1)
+            return str(number)
+        return brave.new_window(ids=lambda: set(ids), yids=lambda: {7} | set(places), make=make, step=0.01, desktop="D-1")
+    with ThreadPoolExecutor(2) as pool:
+        got = sorted(pool.map(script, (201, 202)))
+    assert got == [("201", 41), ("202", 42)] and set(places.values()) == {7}, "each knows its own, on its desktop"
+    assert {d for _, d in moved} == {"D-1"}, "and none went to the desktop in front"
+
+
+def test_a_script_that_cannot_wait_longer_opens_its_window_and_moves_no_other(monkeypatch):
+    monkeypatch.setattr(brave, "_deadline", time.monotonic() + 0.2)
+    with births.one_at_a_time() as held:
+        assert held is True
+        got, moved = _two_at_once(monkeypatch, ours=1)
+    assert got == ("200", 41) and moved == [(41, "D-1")], "the other one may be another script's"
+    monkeypatch.setattr(brave, "_deadline", None)
+    monkeypatch.setattr(births.os, "open", lambda *a, **k: (_ for _ in ()).throw(OSError("full")))
+    with births.one_at_a_time() as held:
+        assert held is False
+
+
+def test_a_script_that_is_killed_lets_go(tmp_path):
+    code = "from claude_human import births\nimport time\nwith births.one_at_a_time():\n print('held', flush=True)\n time.sleep(60)"
+    p = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True,
+                         env={**os.environ, "PYTHONPATH": str(HERE)})
+    try:
+        assert p.stdout.readline() == "held\n"
+        with births.one_at_a_time(0.2) as held:
+            assert held is False
+    finally:
+        p.kill()
+        p.wait(10)
+        p.stdout.close()
+    with births.one_at_a_time(0.2) as held:
+        assert held is True
+
+
 def test_a_window_that_opens_while_the_list_is_read_keeps_its_record(monkeypatch):
     # the list was taken before the window was there, and its file was there when the files were read
     births.born("1", brave.APP, lasts="process")
@@ -347,6 +408,9 @@ def test_a_window_the_person_took_over_stays(monkeypatch, capsys, said, why):
     got = births.close_left()
     assert [(r["window"], r["closed"], r.get("stays")) for r in got] == [("1", None, why), ("2", True, None)]
     assert b.open == {"1"} and births.main(["--close-left"]) == 0, "it is no failure"
+    with monkeypatch.context() as m:
+        m.setattr(births, "close_left", lambda *a: [{"window": "1", "closed": None}])
+        assert births.main(["--close-left"]) == 1, "a close that nobody could confirm is one"
     b.used["1"] = "1,1,false"
     births.close_left()
     assert b.open == set(), "the browser's front window has no focus while the person is in another app"

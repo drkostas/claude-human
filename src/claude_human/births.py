@@ -29,12 +29,14 @@ same moment.
 """
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import json
 import os
 import subprocess
 import sys
 import time
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 
 from .process import process_alive, started_at
@@ -47,6 +49,32 @@ YOUNG = 60.0
 def folder() -> Path:
     """Where the files are. Read at each call, so a test or a second set of windows can have its own."""
     return Path(os.environ.get("CLAUDE_HUMAN_STATE", "~/.local/state/claude-human")).expanduser() / "browser-windows"
+
+
+@contextlib.contextmanager
+def one_at_a_time(wait: float = 30.0) -> Iterator[bool]:
+    """While one process makes a window, no other one does, so that any other window that comes up in that moment is the
+    person's. Yields whether the lock is held: after `wait` seconds, or without a disk to put the file on, the window is
+    made all the same. The system lets go of the lock when the process ends, however it ends."""
+    try:
+        folder().mkdir(parents=True, exist_ok=True)
+        fd = os.open(folder() / "making", os.O_CREAT | os.O_RDWR, 0o600)
+    except OSError:
+        yield False
+        return
+    try:
+        end, held = time.monotonic() + wait, False
+        while not held:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                held = True
+            except OSError:
+                if time.monotonic() >= end:
+                    break
+                time.sleep(0.05)
+        yield held
+    finally:
+        os.close(fd)
 
 
 def _path(window: str) -> Path:
@@ -218,4 +246,5 @@ def main(a: list[str]) -> int:
         return 2
     for r in said:
         print(json.dumps(r))
-    return 1 if any(r.get("closed", True) is False for r in said) else 0
+    # a window that stays because it is in use is no failure, and a close that nobody could confirm is one
+    return 1 if any("closed" in r and r["closed"] is not True and not r.get("stays") for r in said) else 0
