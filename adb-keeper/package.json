@@ -32,6 +32,6 @@
   },
   "devDependencies": {
     "@expo/config-plugins": "^57.0.9",
-    "vitest": "^2.1.0"
+    "vitest": "^4.1.12"
   }
 }
