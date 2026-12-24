@@ -18,8 +18,9 @@ message that reports a refusal word for word passes. A sentence where someone el
 open a pull request?") passes too, and so does "open" used as an adjective ("Open items, each with its
 date").
 
-A name with a hyphen is a name, so "run-club has two members" passes for "run". A compound that joins two acts
-is still an act ("Press-and-hold the button", "Click-through to the settings"). A sentence that says a choice can
+A name with a hyphen is a name, so "run-club has two members" passes for "run". Three things keep a compound an
+act: it starts with a touch ("Tap-hold the icon", "Drag-drop the file"), its second part is an act or joins one
+("Open-tap Settings"), or it acts on something ("Unplug-replug the cable"). A sentence that says a choice can
 be undone passes as well ("You can open it again at any time"), because a person who chooses has to know that. Its
 mark is the word "again", since only something that was there before can be opened again. A first act that is put
 off ("You can install it later") is an ask, and so is a second act in the same sentence.
@@ -68,8 +69,13 @@ _RESULT = re.compile(r"\b(?:passed|failed|returned|showed|took|gave|ended|finish
                      r"read|ran|was|were|had)\b", re.I)
 #: "you can" before the verb, as a statement (a question starts "can you")
 _YOU_CAN = re.compile(r"you\s+can\s", re.I)
-#: a hyphen after the verb makes it part of a name ("run-club"), unless the compound joins two acts ("press-and-hold")
-_NOT_A_NAME = r"(?!-(?!(?:and|through)\b)\w)"
+#: second parts that make a compound two acts: a hand verb of one word, or a word that joins or ends an act
+_SECOND_ACT = "|".join(sorted({*(v for v in (*HAND_VERBS, *_TOUCH) if v.isalpha()), "and", "then", "through", "drop",
+                               "release"}))
+#: a hyphen after a verb that is no touch makes it part of a name ("run-club"), unless the second part is an act or the
+#: compound has an object ("unplug-replug the cable"). A touch never starts a name here, so "tap-hold" stays an act
+_NOT_A_NAME = (rf"(?!-(?!(?:{_SECOND_ACT})\b)\w+(?:-\w+)*(?![\w-])"
+               r"(?!\s+(?:the|an?|your|this|that|these|those|it|them|its|all|both|each|every)\b))")
 #: what is done again was there before, so the sentence says a choice can be undone ("you can open it again")
 _AGAIN = re.compile(r"\bagain\b", re.I)
 #: the words that close a sentence about what stays possible ("you can open it again at any time")
@@ -86,8 +92,9 @@ class HandAsk:
 
 
 def _pattern(verbs: tuple[str, ...]) -> re.Pattern:
-    words = "|".join(sorted((re.escape(v).replace(r"\ ", r"\s+") for v in verbs), key=len, reverse=True))
-    verb = rf"(?!{_OPEN_ADJECTIVE})(?:{words})\b{_NOT_A_NAME}"
+    words = "|".join(re.escape(v).replace(r"\ ", r"\s+") + r"\b" + ("" if v.lower() in _TOUCH else _NOT_A_NAME)
+                     for v in sorted(verbs, key=len, reverse=True))
+    verb = rf"(?!{_OPEN_ADJECTIVE})(?:{words})"
     return re.compile(rf"(?:(?P<start>^\s*{_PLACE}{_LEAD})|\b{_ASKING})(?P<verb>{verb})", re.I)
 
 
