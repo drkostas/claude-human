@@ -16,6 +16,8 @@ window. Chromium browsers that AppleScript can drive work (Brave is the default;
   of one site can each stay signed in, one per profile. The window is made by starting the browser
   with `--profile-directory`, which a Chromium browser that is already running hands to itself, and it
   is found the same way as any new window. A kept window is reused only by a run in the same profile.
+- Every window `new_window` makes is written down with who opened it (`claude_human.births`), so one whose
+  script was killed before it could close it is found and closed (`brave windows --close-left`).
 - `list_tabs` asks each window for its tab ids, addresses and titles in three calls. Asking tab by tab
   takes about a minute for a thousand tabs; this takes under a second. A window that is still open and
   cannot be read whole (a tab closed between two of the calls) makes the listing no answer, because a
@@ -32,6 +34,7 @@ import time
 from collections.abc import Mapping
 from pathlib import Path
 
+from . import births
 from .process import process_alive
 
 APP = "Brave Browser"
@@ -284,7 +287,8 @@ def only_blank(window: str, app: str = APP, *, env: Mapping[str, str] | None = N
 def new_window(app: str = APP, *, ids=None, yids=None, make=None, wait: float = 10.0,
                step: float = 0.2, env: Mapping[str, str] | None = None,
                profile: str | None = None, name: str | None = None,
-               named=None, set_name=None, blank=None, close=None) -> tuple[str | None, int | None]:
+               named=None, set_name=None, blank=None, close=None, opener: str | None = None,
+               lasts: str | None = None, desktop: str | None = None, place=None) -> tuple[str | None, int | None]:
     """Make a new browser window: (its id, its yabai id or None), or (None, None) with nothing left open.
 
     A window that was made and then lost is the leak this guards against: it stays open, nothing names it
@@ -299,9 +303,15 @@ def new_window(app: str = APP, *, ids=None, yids=None, make=None, wait: float = 
         is closed (BLANK_PAGES), because one of them is this call's. A window showing anything else is
         never closed, and nothing is closed when the windows before could not be listed.
 
+    The window is written down the moment its id is known (`births.born`), with `opener`, `lasts` and `desktop`.
+    Say `lasts="process"` for a window that is of no use once this process has ended, so that it is closed also when
+    the process is killed. `desktop` is the uuid of the desktop the window belongs on. yabai is told before
+    the window is made (`desktops.expect`), so it does not show on the desktop in front, and the window is moved if it
+    came up elsewhere. Left out, CLAUDE_HUMAN_OPENER and CLAUDE_HUMAN_DESKTOP say it.
+
     Two new yabai windows at once are not told apart, so no yabai id is guessed. With `profile` the window
     is that profile's (see `_open_in_profile`); without it the browser picks, which is the profile used
-    last. `ids`, `yids`, `make`, `named`, `set_name`, `blank` and `close` stand in for the browser and yabai
+    last. `ids`, `yids`, `make`, `named`, `set_name`, `blank`, `close` and `place` stand in for the browser and yabai
     in a test; `make` may return the new window's id, or nothing."""
     ids = ids or (lambda: _read_window_ids(app, env=env))
     yids = yids or (lambda: yabai_ids(app, env=env))
@@ -309,6 +319,20 @@ def new_window(app: str = APP, *, ids=None, yids=None, make=None, wait: float = 
     set_name = set_name or (lambda w, n: _name(w, n, app, env=env))
     blank = blank or (lambda w: only_blank(w, app, env=env))
     close = close or (lambda w: close_window(w, app, env=env))
+    opener = opener or births.opener()
+    desktop = desktop or os.environ.get("CLAUDE_HUMAN_DESKTOP") or None
+    from . import desktops   # noqa: PLC0415
+    expected = desktops.expect(app, desktop, env=env) if desktop else None
+    try:
+        return _make_window(app, ids, yids, make, wait, step, env, profile, name, named, set_name, blank, close,
+                            opener, lasts, desktop, place)
+    finally:
+        desktops.unexpect(expected, env=env)
+
+
+def _make_window(app, ids, yids, make, wait, step, env, profile, name, named, set_name, blank, close,
+                 opener, lasts, desktop, place) -> tuple[str | None, int | None]:
+    """`new_window`'s body, while yabai knows where the window goes."""
     if make is None:
         def make():
             if profile:
@@ -335,14 +359,19 @@ def new_window(app: str = APP, *, ids=None, yids=None, make=None, wait: float = 
         if wid is None:
             for w in sorted(new):
                 if blank(w):
-                    close(w)
+                    births.born(w, app, opener=opener, lasts="over")
+                    if close(w):
+                        births.forget(w)
             return None, None
     if wid is None:
         return None, None
+    births.born(wid, app, opener=opener, lasts=lasts, desktop=desktop)
     if name is not None and named(wid) != name:
         set_name(wid, name)
         if named(wid) != name:
-            close(wid)
+            births.change(wid, lasts="over")
+            if close(wid):
+                births.forget(wid)
             return None, None
     yid = None
     if ybefore is not None:
@@ -354,7 +383,21 @@ def new_window(app: str = APP, *, ids=None, yids=None, make=None, wait: float = 
             if len(fresh) > 1:
                 break
             time.sleep(step)
+    if yid is not None:
+        births.change(wid, yabai=yid)
+        if desktop:
+            births.change(wid, placed=_place(yid, desktop, env) if place is None else place(yid, desktop))
     return wid, yid
+
+
+def _place(yabai: int, desktop: str, env: Mapping[str, str] | None = None) -> str:
+    """Move a new window to its desktop: "success" | "failure" | "unknown". A window that could not be moved is still
+    a window the caller can use, so this never raises."""
+    from . import desktops   # noqa: PLC0415
+    try:
+        return desktops.move_window(yabai, desktop, env=env)[0]
+    except Exception:  # noqa: BLE001 - yabai is not installed, or did not answer
+        return "unknown"
 
 
 def running(app: str = APP, *, env: Mapping[str, str] | None = None) -> bool | None:
@@ -557,7 +600,8 @@ CLOSE_READS, CLOSE_GAP = 4, 0.5
 def close_window(window: str, app: str = APP, *, timeout: float | None = None,
                  env: Mapping[str, str] | None = None) -> bool | None:
     """Close a window: its other tabs first, one by one, then the window. True when the browser no longer
-    lists it, False when it still does, None when its windows could not be read.
+    lists it, False when it still does, None when its windows could not be read. What `births` wrote about the
+    window goes with it, and says "over" when the window is still there, so that a later try can close it.
 
     A browser profile can ask "Close all tabs?" before it closes a window of several tabs (a new Brave
     profile does), and while that question is up the window stays, though the close was answered with no
@@ -572,7 +616,11 @@ def close_window(window: str, app: str = APP, *, timeout: float | None = None,
         osa(f'tell application "{app}" to close (tab id {tab} of window id {window})', wait, env=env)
     osa(f'tell application "{app}" to close (first window whose id is {window})', wait, env=env)
     after = _read_window_ids(app, env=env)
-    return None if after is None else str(window) not in after
+    if after is not None and str(window) not in after:
+        births.forget(window)
+        return True
+    births.change(window, lasts="over")          # the next `births.close_left` closes it
+    return None if after is None else False
 
 
 def close_tab(window: str, tab: str, app: str = APP, *, env: Mapping[str, str] | None = None,
@@ -1199,7 +1247,7 @@ def _run_within(url, code, wait_for, timeout, keep_open, window, key, app, state
         if mine:
             window, yid, owned, reused = str(mine["window"]), mine.get("yabai"), False, True
         else:
-            window, yid = new_window(app, profile=profile)
+            window, yid = new_window(app, profile=profile, lasts="process")
             if window is None:
                 if time.monotonic() >= _deadline:
                     _ran_out(blocker, "a new browser window", timeout)
@@ -1238,13 +1286,18 @@ def _run_within(url, code, wait_for, timeout, keep_open, window, key, app, state
         ok = True
         return {"result": result, "window": window, "yabai": yid, "reused": reused, "ended": bool(ending)}
     finally:
-        # behind a prompt the close would only wait out its own timeout too; past the deadline it
-        # gets CLOSE_GRACE seconds of its own
-        if (owned and not keep_open or (ending and ok)) and not (blocker or blocked_by)():
-            _deadline = None
-            close_window(window, app)
-            if ending:
-                ending.unlink(missing_ok=True)
+        # a window this run opened to keep is worth nothing to anybody when the run failed and no key leads back to it
+        if owned and keep_open and (ok or key):
+            births.change(window, lasts="kept")
+        elif owned or (ending and ok):
+            births.change(window, lasts="over")
+            # behind a prompt the close would only wait out its own timeout too; past the deadline it
+            # gets CLOSE_GRACE seconds of its own
+            if not (blocker or blocked_by)():
+                _deadline = None
+                close_window(window, app)
+                if ending:
+                    ending.unlink(missing_ok=True)
 
 
 #: what the page answers, followed by the parser's message, for a script that does not parse
@@ -2004,6 +2057,7 @@ def save_page(url: str, out: str, kind: str | None = None, *, wait_for: str = RE
     made = run(url, prepare_js(settle_ms=int(settle * 1000), max_ms=int(timeout * 600)), wait_for=wait_for,
                keep_open=True, timeout=timeout, app=app, blocker=blocker)
     window = made["window"]
+    births.change(window, lasts="process")       # kept for the lines below, and for nobody after this process
     saved = path if kind == "mhtml" else path.with_name(path.name + ".mhtml")
     try:
         try:
@@ -2025,6 +2079,7 @@ def save_page(url: str, out: str, kind: str | None = None, *, wait_for: str = RE
     finally:
         if kind == "pdf":
             saved.unlink(missing_ok=True)
+        births.change(window, lasts="over")
         if not (blocker or blocked_by)():
             close_window(window, app)
     return {"path": str(path), "kind": kind, "bytes": size, "swapped": info.get("swapped", 0),
@@ -2118,6 +2173,9 @@ def main(argv: list[str]) -> int:
     save a page the person is signed in to (`save_page`); the result as JSON on stdout.
     `brave read-many URLS_FILE JS_FILE OUT.jsonl [--pace S] [--back-off S] [--tries N]`: the script's
     answer on each address, in one window, at a pace the site accepts (`claude_human.paced`).
+    `brave windows [--close-left] [--app NAME]`: what is written about each open window that `new_window` made, one JSON
+    object per line (`births.windows`). With --close-left, the ones whose script has ended are closed first and
+    printed with what came of it; exit 2 when the browser's windows could not be read, 1 when one stayed open.
     `brave has-login SITE`: exit 0 when a saved login matches the site, 1 when none, 2 when the
     login stores could not be read.
     `brave upload WINDOW SELECTOR FILE... [--done EXPR] [--settle S] [--timeout S] [--max-bytes N]
@@ -2140,6 +2198,8 @@ def main(argv: list[str]) -> int:
         return paced.main(a[1:])
     if a[:1] == ["save"]:
         return _save_main(a[1:])
+    if a[:1] == ["windows"]:
+        return births.main(a[1:])
     if a[:1] == ["has-login"]:
         if len(a) != 2:
             print("usage: brave has-login SITE", file=sys.stderr)
@@ -2173,6 +2233,7 @@ def main(argv: list[str]) -> int:
 
     keep_open = bool(opts.get("--keep-open"))
     key = opt("--key") or (default_key() if keep_open else None)
+    _close_when_told_to_end()
     try:
         out = run(a[0], Path(a[1]).read_text(), wait_for=opt("--wait-for", READY),
                   timeout=float(opt("--timeout", 40)), keep_open=keep_open, window=opt("--window"),
@@ -2191,6 +2252,25 @@ def main(argv: list[str]) -> int:
               f"its flow. Pass --keep-open on every step but the last", file=sys.stderr)
     print(out["result"])
     return 0
+
+
+def _close_when_told_to_end() -> None:
+    """Let a time limit or a closed terminal end this program the way an error does, so its window is closed on the way
+    out. Python ends at once on either signal and runs no `finally`. A second signal while it closes changes nothing, and
+    one that cannot be caught (SIGKILL) leaves the window to `births`."""
+    import signal   # noqa: PLC0415
+    kinds = (signal.SIGTERM, signal.SIGHUP)
+
+    def end(number, _frame):
+        for k in kinds:
+            signal.signal(k, signal.SIG_IGN)
+        sys.exit(128 + number)
+    try:
+        for k in kinds:
+            if signal.getsignal(k) is signal.SIG_DFL:         # one that is ignored (nohup) stays ignored
+                signal.signal(k, end)
+    except ValueError:                                        # not the main thread
+        pass
 
 
 def _tab_main(a: list[str]) -> int:

@@ -368,6 +368,9 @@ passwords, never in one of their windows. The script may be async and assigns it
   and says whether the window is gone. A profile can ask "Close all tabs?" before closing a window of
   several tabs, the window stays while it asks, and closing tabs under that question ended the whole
   browser with every window. Every other window is the person's.
+- Every window `brave.new_window` makes is written down with who opened it. Pass `lasts="process"` for one that is of
+  no use once your process has ended, so that it is closed also when the process is killed. `claude-human brave windows`
+  lists what is known about the open ones, and `--close-left` closes those whose script has ended.
 - A new profile starts with "Allow JavaScript from Apple Events" off, and the browser then runs no
   script in its windows. That is `brave.ScriptingOff`, raised at the first script and never waited
   out. Turning it on is the person's choice, made per profile.

@@ -217,7 +217,7 @@ def test_the_command_says_by_its_exit_what_happened(monkeypatch, capsys):
 def test_the_window_is_opened_directed_and_closed_in_the_environment_that_was_given(monkeypatch):
     seen = {}
     monkeypatch.setattr(lp.brave, "blocked_by", lambda app: None)
-    monkeypatch.setattr(lp.brave, "new_window", lambda app, env=None: seen.update(open=env) or ("7", 70))
+    monkeypatch.setattr(lp.brave, "new_window", lambda app, env=None, lasts=None: seen.update(open=env) or ("7", 70))
     monkeypatch.setattr(lp.brave, "osa", lambda script, env=None: seen.update(go=env) or (0, ""))
     monkeypatch.setattr(lp.brave, "js_in", lambda *a: (_ for _ in ()).throw(lp.brave.ScriptingOff("off")))
     monkeypatch.setattr(lp.brave, "close_window", lambda window, app, env=None: seen.update(close=env))

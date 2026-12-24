@@ -48,7 +48,7 @@ def _status(text: str) -> int:
 def _window(app: str, open_window=None) -> str:
     """The one window the pages are read in. It is made before the first page is asked for, because a load that
     never answers gives no window back, and each new try would then open one more that nobody closes."""
-    window, _ = (open_window or brave.new_window)(app)
+    window, _ = (open_window or (lambda a: brave.new_window(a, lasts="process")))(app)
     if window is None:
         if holder := brave.blocked_by(app):
             raise brave.Blocked(f"{holder} is open and holds the browser, so no window could be made for the pages")
