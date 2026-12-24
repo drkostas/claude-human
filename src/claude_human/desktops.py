@@ -18,7 +18,10 @@ during a space animation).
 from __future__ import annotations
 
 import json
+import os
+import re
 import subprocess
+import time
 from collections.abc import Mapping
 
 YABAI = "/opt/homebrew/bin/yabai"
@@ -307,6 +310,31 @@ def move_window(window_id: int, uuid: str, *, yabai: str = YABAI,
     if lost(window_id, yabai=yabai, env=env):
         why = f"{LOST}: {why}"
     return "failure", why
+
+
+def expect(app: str, uuid: str, *, yabai: str = YABAI, env: Mapping[str, str] | None = None) -> str | None:
+    """Tell yabai that the next window `app` opens belongs on the desktop `uuid`, so it is made there and never shows on
+    the one in front. Returns the label to give `unexpect` once the window is there (or is not coming), None when yabai
+    could not be told. The next window is any window of the app, so call this just before making it."""
+    label = f"expect-{os.getpid()}-{time.monotonic_ns()}"
+    try:
+        index = next((s["index"] for s in spaces(yabai=yabai, env=env) if s.get("uuid") == uuid), None)
+        if index is None:
+            return None
+        r = _run(["rule", "--add", "--one-shot", f"label={label}", "app=^" + re.escape(app).replace("\\ ", " ") + "$",
+                  f"space={index}"], yabai=yabai, env=env)
+    except Exception:  # noqa: BLE001 - no yabai, or no answer
+        return None
+    return label if r.returncode == 0 else None
+
+
+def unexpect(label: str | None, *, yabai: str = YABAI, env: Mapping[str, str] | None = None) -> None:
+    """Take back what `expect` said. Harmless when the window came, since yabai drops the rule then."""
+    if label:
+        try:
+            _run(["rule", "--remove", label], yabai=yabai, env=env)
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def close_window(window_id: int, *, wait: float = 6.0, window_ids=None, yabai: str = YABAI,

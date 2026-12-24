@@ -258,3 +258,33 @@ def test_when_the_browser_started_is_read_from_its_process(monkeypatch):
     assert 0 < time.time() - births.browser_started("Any Browser") < 3600
     monkeypatch.setattr(births.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 1, ""))
     assert births.browser_started("Any Browser") is None
+
+
+def test_yabai_is_told_where_the_window_goes_before_it_is_made(monkeypatch):
+    from claude_human import desktops
+    said = []
+
+    def yabai(args, **k):
+        said.append(" ".join(args))
+        return subprocess.CompletedProcess(args, 0, "", "")
+    monkeypatch.setattr(desktops, "_run", yabai)
+    monkeypatch.setattr(desktops, "spaces", lambda **k: [{"uuid": "D-1", "index": 7, "label": "", "visible": False}])
+    ids = {"100"}
+
+    def make():
+        said.append("made")
+        ids.add("200")
+        return "200"
+    opens = lambda **k: brave.new_window(ids=lambda: set(ids), yids=lambda: None, make=make, step=0.01, **k)  # noqa: E731
+    opens(desktop="D-1")
+    label = said[0].split("label=")[1].split()[0]
+    assert said == [f"rule --add --one-shot label={label} app=^Brave Browser$ space=7", "made", f"rule --remove {label}"]
+    said.clear()
+    opens()
+    opens(desktop="D-9")
+    assert said == ["made", "made"], "no desktop asked for, and one that is gone"
+    said.clear()
+    monkeypatch.setattr(brave, "_make_window", lambda *a: 1 / 0)
+    with pytest.raises(ZeroDivisionError):
+        opens(desktop="D-1")
+    assert said[-1].startswith("rule --remove "), "the rule never waits for a window of the person's"

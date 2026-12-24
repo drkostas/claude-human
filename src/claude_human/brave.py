@@ -305,8 +305,9 @@ def new_window(app: str = APP, *, ids=None, yids=None, make=None, wait: float = 
 
     The window is written down the moment its id is known (`births.born`), with `opener`, `lasts` and `desktop`.
     Say `lasts="process"` for a window that is of no use once this process has ended, so that it is closed also when
-    the process is killed. `desktop` is the uuid of the desktop the window belongs on, and it is moved there at once
-    (`desktops.move_window`). Left out, CLAUDE_HUMAN_OPENER and CLAUDE_HUMAN_DESKTOP say it.
+    the process is killed. `desktop` is the uuid of the desktop the window belongs on. yabai is told before
+    the window is made (`desktops.expect`), so it does not show on the desktop in front, and the window is moved if it
+    came up elsewhere. Left out, CLAUDE_HUMAN_OPENER and CLAUDE_HUMAN_DESKTOP say it.
 
     Two new yabai windows at once are not told apart, so no yabai id is guessed. With `profile` the window
     is that profile's (see `_open_in_profile`); without it the browser picks, which is the profile used
@@ -320,6 +321,18 @@ def new_window(app: str = APP, *, ids=None, yids=None, make=None, wait: float = 
     close = close or (lambda w: close_window(w, app, env=env))
     opener = opener or births.opener()
     desktop = desktop or os.environ.get("CLAUDE_HUMAN_DESKTOP") or None
+    from . import desktops   # noqa: PLC0415
+    expected = desktops.expect(app, desktop, env=env) if desktop else None
+    try:
+        return _make_window(app, ids, yids, make, wait, step, env, profile, name, named, set_name, blank, close,
+                            opener, lasts, desktop, place)
+    finally:
+        desktops.unexpect(expected, env=env)
+
+
+def _make_window(app, ids, yids, make, wait, step, env, profile, name, named, set_name, blank, close,
+                 opener, lasts, desktop, place) -> tuple[str | None, int | None]:
+    """`new_window`'s body, while yabai knows where the window goes."""
     if make is None:
         def make():
             if profile:
