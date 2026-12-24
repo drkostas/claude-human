@@ -4,18 +4,19 @@
 
 claude-human is a small set of tools for a Mac that a person and an agent share. I run a system on my own Mac that hands tasks to me on my phone when it needs a person (approve a password prompt, look at a window, type a password at the lock screen). These are the parts of it that are not tied to that system.
 
-There are seven pieces.
+There are eight pieces.
 
 - `claude_human.screenshot` captures the screen or one window through ScreenCaptureKit, lists the windows a person works in, and tells a locked screen apart from a password panel.
 - `claude_human.unlock` types a password at the lock screen or into a SecurityAgent password panel through Karabiner's virtual HID keyboard, and then checks that it worked.
 - `claude_human.station` shows one window of the Mac on a phone and turns the person's taps and keys into clicks and key presses on the Mac, so a person can do a step on the Mac from anywhere.
 - `claude_human.notify` sends a message to a person through an ntfy server, with a file as the fallback, and plugs into a scheduled watcher.
+- `claude_human.outside_watch` runs on a second machine and tells a person when the first one, which sends all the messages, has stopped answering.
 - `claude_human.tasks` asks a person to do a step once, tells them, and closes the task only when a check says it is done. `claude-human task serve` serves the tasks over HTTP for an app.
 - `@drkostas/claude-human-client` (in `client/`) is a typed TypeScript client for that server.
 - `@drkostas/expo-ntfy` (in `js/`) gets messages from a self-hosted ntfy server to an Android phone without Firebase, through a native foreground service that an Expo config plugin adds to the app.
 - `@drkostas/expo-adb-keeper` (in `adb-keeper/`) turns an Android phone's wireless debugging back on after a restart, so a machine that reaches the phone over a VPN can bring adb back without a cable. See [adb-keeper/README.md](adb-keeper/README.md).
 
-The Python parts need macOS, except `claude_human.notify`, which runs anywhere Python does. `@drkostas/expo-ntfy` needs an Expo app, and the client runs anywhere `fetch` does.
+The Python parts need macOS, except `claude_human.notify` and `claude_human.outside_watch`, which run anywhere Python does. `@drkostas/expo-ntfy` needs an Expo app, and the client runs anywhere `fetch` does.
 
 ## Install
 
@@ -449,6 +450,32 @@ What it does for you.
 - It refuses a message whose click link, picture or button URL is on `localhost`, because the phone would open itself. Publishing to a server on `localhost` is fine.
 - With `CLAUDE_HUMAN_NOTIFY_HOLD=1` set (in a test run, for example) it sends nothing and says so.
 - `poll` turns `7d` into `168h`, because ntfy reads durations the Go way and has no day unit.
+
+## Hearing that the machine itself has stopped
+
+A machine that has stopped cannot say so, and when it also sends every message, its silence looks like a quiet day. `claude_human.outside_watch` runs on another machine that is always on (a Raspberry Pi is enough), asks the first one once a minute, and sends the message through an ntfy server of its own.
+
+```json
+{"answers": "https://main.example.org/v1/health",
+ "alive": "192.0.2.10:22",
+ "internet": ["192.0.2.53:443", "198.51.100.53:443"],
+ "ntfy": "http://127.0.0.1:2586/alerts",
+ "state": "/var/lib/outside-watch/state.json",
+ "planned": "/var/lib/outside-watch/planned"}
+```
+
+```bash
+export CLAUDE_HUMAN_NTFY_TOKEN=tk_...
+python3 -m claude_human.outside_watch --config /etc/outside-watch.json          # runs until it is stopped
+python3 -m claude_human.outside_watch --config /etc/outside-watch.json --once   # one look, printed
+```
+
+- One message comes after five minutes without an answer (`after_s`), and one when the machine is back, with how long it was away.
+- When the machine still answers on its other door (`alive`), the message says that it runs and cannot send.
+- Before a restart, write the time until which it may be away into the `planned` file (seconds since 1970). Until then nothing is said, and after it one sentence says that it takes longer.
+- When none of the `internet` addresses answers, the watcher has no internet itself. It says nothing then, because it cannot know.
+- A message that did not leave is tried again at the next look, and a restart of the watcher neither repeats a message nor forgets one.
+- To try it, point `answers` at an address where nothing listens and set `after_s` to a minute.
 
 ## Asking a person to do something
 
