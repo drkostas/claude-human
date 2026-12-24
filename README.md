@@ -200,6 +200,20 @@ stay signed in, one per profile. `claude-human brave profiles` lists them as fol
 makes an empty profile there and the page would be signed in to nothing. Add `--new-profile` to make one
 on purpose. A `--keep-open` window is reused only by a run in the same profile.
 
+A window is written down the moment it opens, with who asked for it, the process and what it is for, because a
+script that is killed closes nothing. The files are in `~/.local/state/claude-human/browser-windows`, one per window, and hold
+no address and no page title.
+
+```bash
+claude-human brave windows                # one JSON object per open window, "left": true when its script has ended
+claude-human brave windows --close-left   # close those, and say what came of each
+```
+
+A run closes its own window, and also when a time limit or a closed terminal ends it. `--close-left` is for the one that
+was killed outright, or whose close did not work, so run it now and then from a scheduler. A `--keep-open` window is never one
+of them. `CLAUDE_HUMAN_OPENER` names who opens the windows of a process (by default the tmux session), and
+`CLAUDE_HUMAN_DESKTOP` is the uuid of the desktop they are moved to as they open, which needs yabai.
+
 A new profile starts with "Allow JavaScript from Apple Events" (View, Developer) off. The browser then runs
 no script in its windows, and a run says so at once (`brave.ScriptingOff`) instead of waiting out its
 timeout. A new profile can also ask "Close all tabs?" before it closes a window of several tabs, so a run

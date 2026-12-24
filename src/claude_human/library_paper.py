@@ -39,7 +39,7 @@ import unicodedata
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
-from claude_human import brave, challenge, page_file
+from claude_human import births, brave, challenge, page_file
 
 #: seconds the whole of `fetch` may take, closing the window not counted
 TOTAL_S = 100.0
@@ -185,13 +185,15 @@ def fetch(doi: str, folder, *, proxy: str = "", window: str | None = None, yabai
         if str(window) not in ids:
             return {"status": "window_gone", "doi": doi, "said": "the window with the check is closed"}
     else:
-        window, yabai = (opener or (lambda: brave.new_window(app, env=env)))()
+        window, yabai = (opener or (lambda: brave.new_window(app, env=env, lasts="process")))()
         if window is None:
             return {"status": "stopped", "doi": doi, "said": "the browser opened no window"}
     w, end, keep = handle(str(window)), clock() + timeout, False
     try:
         out = _run(w, doi, Path(folder), proxy, resumed, max_bytes, end, sleep, clock)
         keep = out["status"] == "bot_check"
+        if keep:
+            births.change(str(window), lasts="kept")
         return {**out, "doi": doi, **({"window": str(window), "yabai": yabai} if keep else {})}
     except brave.ScriptingOff as e:
         return {"status": "stopped", "doi": doi, "said": str(e)}
