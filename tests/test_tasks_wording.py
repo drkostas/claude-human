@@ -1,5 +1,7 @@
 """by_hand: a text that tells the person to act by hand is found; a question, a quote and a sentence
 where someone else acts are not."""
+import pytest
+
 from claude_human.tasks import HandAsk, by_hand, hand_ask
 
 
@@ -138,3 +140,51 @@ def test_a_description_of_a_control_is_not_an_ask():
     # the same verbs followed by what to act on stay instructions
     assert by_hand("Long press the left button.") is not None
     assert by_hand("Press Decline.") is not None
+
+
+@pytest.mark.parametrize("text", [
+    "- run-club names two of its members.",
+    "- run-dj names two of its members.",
+    "run-club has two members",
+    "run-club-2 has two members",
+    "Open-source projects keep their own pages.",
+    "You can open it again at any time.",
+    "It does not open by itself, and you can open it again at any time.",
+    "You can install it again later.",
+])
+def test_a_hyphenated_name_and_what_stays_possible_are_not_asks(text):
+    assert hand_ask(text) is None
+
+
+@pytest.mark.parametrize("text, verb", [
+    ("Run the club script.", "Run"),
+    ("Long-press the icon.", "Long-press"),
+    ("You can open the page now.", "open"),
+    ("You can open the page again and tap Allow at any time.", "open"),
+    ("You can open it again later, but please tap Allow.", "open"),
+    ("Can you open it again later?", "open"),
+    ("Please open it again.", "open"),
+    # a first act that is put off is still an act for the reader
+    ("You can install it whenever you like.", "install"),
+    ("You can install the app at any time.", "install"),
+    ("You can tap Allow later.", "tap"),
+    ("You can paste the token at any time.", "paste"),
+    ("You can run the installer later.", "run"),
+    ("You can unlock the Mac whenever you want.", "unlock"),
+    ("You can restart the Mac later.", "restart"),
+    # and a compound that joins two acts is no name
+    ("Press-and-hold the button.", "Press"),
+    ("Tap-and-hold the icon.", "Tap"),
+    ("Drag-and-drop the file into the window.", "Drag"),
+    ("Click-through to the settings.", "Click"),
+    # with no word between the two acts either
+    ("Tap-hold the icon.", "Tap"),
+    ("Press-hold the button.", "Press"),
+    ("Click-drag the file into the window.", "Click"),
+    ("Drag-drop the file.", "Drag"),
+    ("Swipe-dismiss any card.", "Swipe"),
+    ("Open-tap Settings.", "Open"),
+    ("Unplug-replug the cable.", "Unplug"),
+])
+def test_an_act_beside_a_name_or_a_later_time_is_still_an_ask(text, verb):
+    assert hand_ask(text).verb == verb

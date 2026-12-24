@@ -18,6 +18,13 @@ message that reports a refusal word for word passes. A sentence where someone el
 open a pull request?") passes too, and so does "open" used as an adjective ("Open items, each with its
 date").
 
+A name with a hyphen is a name, so "run-club has two members" passes for "run". Three things keep a compound an
+act: it starts with a touch ("Tap-hold the icon", "Drag-drop the file"), its second part is an act or joins one
+("Open-tap Settings"), or it acts on something ("Unplug-replug the cable"). A sentence that says a choice can
+be undone passes as well ("You can open it again at any time"), because a person who chooses has to know that. Its
+mark is the word "again", since only something that was there before can be opened again. A first act that is put
+off ("You can install it later") is an ask, and so is a second act in the same sentence.
+
 Two more kinds of sentence pass. A sentence that starts with the verb and goes on with a finite verb
 describes a control instead of instructing the reader ("Long press turns everything off", "Tap does
 nothing here"). And a sentence that starts with the verb and ends in a question mark is a question the
@@ -60,6 +67,19 @@ _QUOTED = re.compile(r"\"[^\"]*\"|“[^”]*”|`[^`]*`")
 #: past-tense words that say what happened, which an instruction never does
 _RESULT = re.compile(r"\b(?:passed|failed|returned|showed|took|gave|ended|finished|completed|worked|printed|answered|"
                      r"read|ran|was|were|had)\b", re.I)
+#: "you can" before the verb, as a statement (a question starts "can you")
+_YOU_CAN = re.compile(r"you\s+can\s", re.I)
+#: second parts that make a compound two acts: a hand verb of one word, or a word that joins or ends an act
+_SECOND_ACT = "|".join(sorted({*(v for v in (*HAND_VERBS, *_TOUCH) if v.isalpha()), "and", "then", "through", "drop",
+                               "release"}))
+#: a hyphen after a verb that is no touch makes it part of a name ("run-club"), unless the second part is an act or the
+#: compound has an object ("unplug-replug the cable"). A touch never starts a name here, so "tap-hold" stays an act
+_NOT_A_NAME = (rf"(?!-(?!(?:{_SECOND_ACT})\b)\w+(?:-\w+)*(?![\w-])"
+               r"(?!\s+(?:the|an?|your|this|that|these|those|it|them|its|all|both|each|every)\b))")
+#: what is done again was there before, so the sentence says a choice can be undone ("you can open it again")
+_AGAIN = re.compile(r"\bagain\b", re.I)
+#: the words that close a sentence about what stays possible ("you can open it again at any time")
+_STAYS_POSSIBLE = re.compile(r"\b(?:again|later|at\s+any\s+time|any\s+time|anytime|whenever\s+you\s+(?:like|want))[\s.!)]*$", re.I)
 _SENTENCES = re.compile(r"(?<=[.!?])\s+|\n+")
 
 
@@ -72,8 +92,9 @@ class HandAsk:
 
 
 def _pattern(verbs: tuple[str, ...]) -> re.Pattern:
-    words = "|".join(sorted((re.escape(v).replace(r"\ ", r"\s+") for v in verbs), key=len, reverse=True))
-    verb = rf"(?!{_OPEN_ADJECTIVE})(?:{words})\b"
+    words = "|".join(re.escape(v).replace(r"\ ", r"\s+") + r"\b" + ("" if v.lower() in _TOUCH else _NOT_A_NAME)
+                     for v in sorted(verbs, key=len, reverse=True))
+    verb = rf"(?!{_OPEN_ADJECTIVE})(?:{words})"
     return re.compile(rf"(?:(?P<start>^\s*{_PLACE}{_LEAD})|\b{_ASKING})(?P<verb>{verb})", re.I)
 
 
@@ -99,11 +120,17 @@ def hand_ask(text: str | None, verbs: tuple[str, ...] = HAND_VERBS) -> HandAsk |
     """The first sentence of `text` that tells the reader to do something by hand, with the verb that
     made it one, or None."""
     pattern = _pattern(verbs)
+    listed = re.compile("|".join(rf"\b{re.escape(v)}\b" for v in verbs), re.I)
     plain, starts, ends = _unquoted(text or "")
     at = 0
     for gap in [*_SENTENCES.finditer(plain), None]:
         end = gap.start() if gap else len(plain)
-        found = pattern.search(plain[at:end])
+        # "you can open it again at any time" says that a choice can be undone, which a good question has to say, and asks
+        # nothing. A second act in the rest ("you can open the page again and tap Allow later") still is an ask
+        found = next((m for m in pattern.finditer(plain[at:end])
+                      if not (_YOU_CAN.match(m.group(0)) and _STAYS_POSSIBLE.search(rest := plain[at:end][m.end():])
+                              and _AGAIN.search(rest)
+                              and not listed.search(rest))), None)
         # a bare verb that ends in a question mark ("Open the PR?") is the asker offering its own next act, and a
         # question to the reader about it is not an instruction. "Could you press Decline?" still is one, and so
         # is a bare touch ("Press Decline?"), which only the reader can do
