@@ -17,12 +17,13 @@ during a space animation).
 """
 from __future__ import annotations
 
+import ctypes
 import json
 import os
 import re
 import subprocess
 import time
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 
 YABAI = "/opt/homebrew/bin/yabai"
 
@@ -285,6 +286,41 @@ def lost(window_id: int, *, yabai: str = YABAI, env: Mapping[str, str] | None = 
         if w.get("id") != int(window_id) and _locates(w["id"], yabai=yabai, env=env):
             return True
     return None
+
+
+#: the framework whose window server call says whether a window is shown (private to macOS, so it may go away)
+SKYLIGHT = "/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight"
+
+
+def shown(window_ids: Iterable[int], *, library: str = SKYLIGHT) -> dict[int, bool | None]:
+    """Whether each window is shown on its desktop, also while another desktop is the visible one.
+
+    An app can keep a window without showing it (a browser window made hidden, a minimized window). `query
+    --windows` lists it with a desktop and a frame like any other, the person sees nothing of it, and yabai
+    answers "could not locate" when it is told to move it, which `lost` cannot tell from a window that yabai
+    has lost track of. True for a window that is shown, False for one that is not, None when macOS did not say
+    (no window server session, or a macOS without the call), and None is never "hidden". A number that is no
+    window reads as False too, so ask about windows that a listing has just given."""
+    ids = [int(w) for w in window_ids]
+    unknown: dict[int, bool | None] = dict.fromkeys(ids)
+    try:
+        sl = ctypes.CDLL(library)
+        connection = sl.SLSMainConnectionID()
+        ask = sl.SLSWindowIsOrderedIn
+    except (OSError, AttributeError):
+        return unknown
+    if not connection:
+        return unknown
+    out = unknown
+    for w in ids:
+        answer = ctypes.c_uint8(UNSAID)
+        if ask(ctypes.c_int(connection), ctypes.c_uint32(w), ctypes.byref(answer)) == 0 and answer.value in (0, 1):
+            out[w] = answer.value == 1
+    return out
+
+
+#: what the answer holds before macOS writes it, so a call that writes nothing is not read as "hidden"
+UNSAID = 255
 
 
 def move_window(window_id: int, uuid: str, *, yabai: str = YABAI,
