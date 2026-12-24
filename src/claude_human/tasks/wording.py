@@ -18,9 +18,11 @@ message that reports a refusal word for word passes. A sentence where someone el
 open a pull request?") passes too, and so does "open" used as an adjective ("Open items, each with its
 date").
 
-A name with a hyphen is a name, so "run-club has two members" passes for "run". A sentence that says what stays
-possible passes as well ("You can open it again at any time"), because a person who chooses has to know whether
-the choice can be undone. It passes only when it ends in those words and names no second act.
+A name with a hyphen is a name, so "run-club has two members" passes for "run". A compound that joins two acts
+is still an act ("Press-and-hold the button", "Click-through to the settings"). A sentence that says a choice can
+be undone passes as well ("You can open it again at any time"), because a person who chooses has to know that. Its
+mark is the word "again", since only something that was there before can be opened again. A first act that is put
+off ("You can install it later") is an ask, and so is a second act in the same sentence.
 
 Two more kinds of sentence pass. A sentence that starts with the verb and goes on with a finite verb
 describes a control instead of instructing the reader ("Long press turns everything off", "Tap does
@@ -66,6 +68,10 @@ _RESULT = re.compile(r"\b(?:passed|failed|returned|showed|took|gave|ended|finish
                      r"read|ran|was|were|had)\b", re.I)
 #: "you can" before the verb, as a statement (a question starts "can you")
 _YOU_CAN = re.compile(r"you\s+can\s", re.I)
+#: a hyphen after the verb makes it part of a name ("run-club"), unless the compound joins two acts ("press-and-hold")
+_NOT_A_NAME = r"(?!-(?!(?:and|through)\b)\w)"
+#: what is done again was there before, so the sentence says a choice can be undone ("you can open it again")
+_AGAIN = re.compile(r"\bagain\b", re.I)
 #: the words that close a sentence about what stays possible ("you can open it again at any time")
 _STAYS_POSSIBLE = re.compile(r"\b(?:again|later|at\s+any\s+time|any\s+time|anytime|whenever\s+you\s+(?:like|want))[\s.!)]*$", re.I)
 _SENTENCES = re.compile(r"(?<=[.!?])\s+|\n+")
@@ -81,7 +87,7 @@ class HandAsk:
 
 def _pattern(verbs: tuple[str, ...]) -> re.Pattern:
     words = "|".join(sorted((re.escape(v).replace(r"\ ", r"\s+") for v in verbs), key=len, reverse=True))
-    verb = rf"(?!{_OPEN_ADJECTIVE})(?:{words})\b(?!-\w)"
+    verb = rf"(?!{_OPEN_ADJECTIVE})(?:{words})\b{_NOT_A_NAME}"
     return re.compile(rf"(?:(?P<start>^\s*{_PLACE}{_LEAD})|\b{_ASKING})(?P<verb>{verb})", re.I)
 
 
@@ -116,6 +122,7 @@ def hand_ask(text: str | None, verbs: tuple[str, ...] = HAND_VERBS) -> HandAsk |
         # nothing. A second act in the rest ("you can open the page again and tap Allow later") still is an ask
         found = next((m for m in pattern.finditer(plain[at:end])
                       if not (_YOU_CAN.match(m.group(0)) and _STAYS_POSSIBLE.search(rest := plain[at:end][m.end():])
+                              and _AGAIN.search(rest)
                               and not listed.search(rest))), None)
         # a bare verb that ends in a question mark ("Open the PR?") is the asker offering its own next act, and a
         # question to the reader about it is not an instruction. "Could you press Decline?" still is one, and so

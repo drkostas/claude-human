@@ -160,6 +160,19 @@ def test_a_hyphenated_name_and_what_stays_possible_are_not_asks(text):
     ("You can open it again later, but please tap Allow.", "open"),
     ("Can you open it again later?", "open"),
     ("Please open it again.", "open"),
+    # a first act that is put off is still an act for the reader
+    ("You can install it whenever you like.", "install"),
+    ("You can install the app at any time.", "install"),
+    ("You can tap Allow later.", "tap"),
+    ("You can paste the token at any time.", "paste"),
+    ("You can run the installer later.", "run"),
+    ("You can unlock the Mac whenever you want.", "unlock"),
+    ("You can restart the Mac later.", "restart"),
+    # and a compound that joins two acts is no name
+    ("Press-and-hold the button.", "Press"),
+    ("Tap-and-hold the icon.", "Tap"),
+    ("Drag-and-drop the file into the window.", "Drag"),
+    ("Click-through to the settings.", "Click"),
 ])
 def test_an_act_beside_a_name_or_a_later_time_is_still_an_ask(text, verb):
     assert hand_ask(text).verb == verb
