@@ -1,0 +1,1 @@
+`claude_human.background_app` opens an app behind the other windows (`open_app`), asks it to quit as its own Quit menu does (`ask_to_quit`), and tells whether it is in a call or plays sound (`holds_awake`), so a job that runs an app only at certain hours never closes it under somebody who listens. Each answer keeps "cannot be told" apart from "no".

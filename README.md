@@ -383,6 +383,18 @@ How it behaves.
 
 Please read [SECURITY.md](SECURITY.md) before you use this part. It types a password, and it should only ever do that on your own Mac.
 
+## Running an app only at certain hours
+
+`background_app` runs an app only at certain hours without getting in the way. It opens the app behind the other windows, and before a quit it tells whether the app is in a call.
+
+```python
+from claude_human import background_app
+
+background_app.open_app("com.example.chat")                      # (True, "opened"), the front app keeps the keyboard
+if background_app.holds_awake("com.example.chat") is False:      # None when it cannot be told
+    background_app.ask_to_quit("com.example.chat")               # as its Quit menu does, never forced
+```
+
 ## Answering a consent prompt
 
 macOS asks "X wants access to control Y" the first time one program sends Apple Events to another,
