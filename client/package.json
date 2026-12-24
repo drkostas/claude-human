@@ -1,6 +1,6 @@
 {
   "name": "@drkostas/claude-human-client",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "A typed client for the claude-human task server: the pending tasks, one task with its handoff chain, opening a handoff, asking for the check, comments, withdrawals and history",
   "license": "MIT",
   "author": "Konstantinos Georgiou",
