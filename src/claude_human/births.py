@@ -17,8 +17,9 @@ may be closed by somebody else:
 - null: the caller did not say, so nobody may conclude anything from the end of the process.
 
 `windows()` reads the files back for the windows the browser still lists, each with `left`: True when the script is done with
-it and it is still open, False when it is not, None when that cannot be told. `close_left()` closes the ones that are True. A
-file whose window is gone is removed by the next reading. No address and no page title is ever written.
+it and it is still open, False when it is not, None when that cannot be told. `close_left()` closes the ones that are True, except a
+window the person has taken over: one with the focus, or with more than one tab (`in_use`). A file whose window is gone is
+removed by the next reading. No address and no page title is ever written.
 
 A record counts only for the run of the browser it was written in. The browser may give a number again after it was started
 anew, and then the number may be a window of the person's.
@@ -28,22 +29,52 @@ same moment.
 """
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import json
 import os
 import subprocess
 import sys
 import time
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from pathlib import Path
 
 from .process import process_alive, started_at
 
 LASTS = ("process", "kept", "over", None)
+#: seconds during which a record whose window is not in the list may be of a window that opened after the list was read
+YOUNG = 60.0
 
 
 def folder() -> Path:
     """Where the files are. Read at each call, so a test or a second set of windows can have its own."""
     return Path(os.environ.get("CLAUDE_HUMAN_STATE", "~/.local/state/claude-human")).expanduser() / "browser-windows"
+
+
+@contextlib.contextmanager
+def one_at_a_time(wait: float = 30.0) -> Iterator[bool]:
+    """While one process makes a window, no other one does, so that any other window that comes up in that moment is the
+    person's. Yields whether the lock is held: after `wait` seconds, or without a disk to put the file on, the window is
+    made all the same. The system lets go of the lock when the process ends, however it ends."""
+    try:
+        folder().mkdir(parents=True, exist_ok=True)
+        fd = os.open(folder() / "making", os.O_CREAT | os.O_RDWR, 0o600)
+    except OSError:
+        yield False
+        return
+    try:
+        end, held = time.monotonic() + wait, False
+        while not held:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                held = True
+            except OSError:
+                if time.monotonic() >= end:
+                    break
+                time.sleep(0.05)
+        yield held
+    finally:
+        os.close(fd)
 
 
 def _path(window: str) -> Path:
@@ -152,25 +183,58 @@ def windows(app: str | None = None, *, open_ids: set[str] | None = None, env: Ma
             path.unlink(missing_ok=True)
             continue
         if str(got["window"]) not in ids:
-            # one that opened after the list was taken is not gone
-            if open_ids is None or time.time() - float(got.get("at") or 0) > 60:
+            # one that opened after the list was taken is not gone, and on a busy machine the list takes seconds
+            if time.time() - float(got.get("at") or 0) > YOUNG:
                 path.unlink(missing_ok=True)
             continue
         out.append({**got, "left": left(got, alive=alive, started=started)})
     return sorted(out, key=lambda r: r.get("at") or 0)
 
 
-def close_left(app: str | None = None, *, close=None, env: Mapping[str, str] | None = None, **kw) -> list[dict] | None:
+def still_left(window: str, *, alive=process_alive, started=started_at) -> bool:
+    """Whether the file says now that the script is done with this window. Ask it right before closing one: since the
+    listing was read, another run may have gone on in the window."""
+    got = _read(_path(window))
+    return got is not None and left(got, alive=alive, started=started) is True
+
+
+def in_use(window: str, app: str | None = None, *, env: Mapping[str, str] | None = None) -> str | None:
+    """Why this window may be the person's by now, or None. A script opens one tab and never takes the focus, so a window
+    with more tabs or with the focus is one the person works in. A window that cannot be asked counts as in use."""
+    from . import brave   # noqa: PLC0415
+    app = app or brave.APP
+    rc, said = brave.osa(f'tell application "{app}" to return ((count of tabs of (first window whose id is {window})) as text) '
+                         f'& "," & (id of front window) & "," & (frontmost as text)', 20, env=env)
+    got = said.strip().split(",") if rc == 0 else []
+    if len(got) != 3 or not got[0].strip().isdigit():
+        return "the browser did not say what it holds"
+    if int(got[0]) != 1:
+        return f"it holds {int(got[0])} tabs"
+    return "it has the focus" if got[1].strip() == str(window) and got[2].strip() == "true" else None
+
+
+def close_left(app: str | None = None, *, close=None, used=None, env: Mapping[str, str] | None = None,
+               **kw) -> list[dict] | None:
     """Close every window whose script is done with it: [{"window", "opener", "by", "closed"}], where `closed` is what
-    `brave.close_window` answered. None when the browser's windows could not be read."""
+    `brave.close_window` answered. One that is in use stays, with `closed` None and the reason in `stays`. None when the
+    browser's windows could not be read."""
     from . import brave   # noqa: PLC0415
     app = app or brave.APP
     found = windows(app, env=env, **kw)
     if found is None:
         return None
     close = close or (lambda w: brave.close_window(w, app, timeout=30, env=env))
-    return [{"window": r["window"], "opener": r.get("opener"), "by": r.get("by"), "closed": close(r["window"])}
-            for r in found if r["left"] is True]
+    used = used or (lambda w: in_use(w, app, env=env))
+    out, again = [], {k: v for k, v in kw.items() if k in ("alive", "started")}
+    for r in found:
+        if r["left"] is not True:
+            continue
+        said = {"window": r["window"], "opener": r.get("opener"), "by": r.get("by"), "closed": None}
+        why = used(r["window"])
+        if why is None and not still_left(r["window"], **again):
+            why = "another run works in it now"
+        out.append({**said, "stays": why} if why else {**said, "closed": close(r["window"])})
+    return out
 
 
 def main(a: list[str]) -> int:
@@ -182,4 +246,5 @@ def main(a: list[str]) -> int:
         return 2
     for r in said:
         print(json.dumps(r))
-    return 1 if any(r.get("closed", True) is not True for r in said) else 0
+    # a window that stays because it is in use is no failure, and a close that nobody could confirm is one
+    return 1 if any("closed" in r and r["closed"] is not True and not r.get("stays") for r in said) else 0

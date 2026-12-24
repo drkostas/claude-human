@@ -321,18 +321,16 @@ def new_window(app: str = APP, *, ids=None, yids=None, make=None, wait: float = 
     close = close or (lambda w: close_window(w, app, env=env))
     opener = opener or births.opener()
     desktop = desktop or os.environ.get("CLAUDE_HUMAN_DESKTOP") or None
-    from . import desktops   # noqa: PLC0415
-    expected = desktops.expect(app, desktop, env=env) if desktop else None
-    try:
+    wait_s = 30.0 if _deadline is None else max(0.0, min(30.0, _deadline - time.monotonic()))
+    with births.one_at_a_time(wait_s) as alone:
         return _make_window(app, ids, yids, make, wait, step, env, profile, name, named, set_name, blank, close,
-                            opener, lasts, desktop, place)
-    finally:
-        desktops.unexpect(expected, env=env)
+                            opener, lasts, desktop, place, alone)
 
 
 def _make_window(app, ids, yids, make, wait, step, env, profile, name, named, set_name, blank, close,
-                 opener, lasts, desktop, place) -> tuple[str | None, int | None]:
-    """`new_window`'s body, while yabai knows where the window goes."""
+                 opener, lasts, desktop, place, alone) -> tuple[str | None, int | None]:
+    """`new_window`'s body. `alone` says that no other script makes a window now. When that is not known, yabai gets no
+    rule and no other window is moved, because the other one may be another script's."""
     if make is None:
         def make():
             if profile:
@@ -341,7 +339,26 @@ def _make_window(app, ids, yids, make, wait, step, env, profile, name, named, se
             rc, out = osa(_make_script(app, name), env=env)
             return out if rc == 0 else None
     before, ybefore = ids(), yids()
-    made = make()
+    # the listings above take seconds on a busy machine, so yabai is told after them: any new window of the browser
+    # counts for the rule, and one the person opens meanwhile would go to that desktop instead
+    from . import desktops   # noqa: PLC0415
+    expected = desktops.expect(app, desktop, env=env) if desktop and alone else None
+    try:
+        made = make()
+    finally:
+        if not profile:                              # a window of a profile comes up a while after the call
+            desktops.unexpect(expected, env=env)
+            expected = None
+    try:
+        return _name_and_place(app, ids, yids, before, ybefore, made, wait, step, env, name, named, set_name, blank, close,
+                               opener, lasts, desktop, place, alone)
+    finally:
+        desktops.unexpect(expected, env=env)
+
+
+def _name_and_place(app, ids, yids, before, ybefore, made, wait, step, env, name, named, set_name, blank, close,
+                    opener, lasts, desktop, place, alone) -> tuple[str | None, int | None]:
+    """The rest of `new_window`, once the browser was asked for the window."""
     wid = str(made).strip() if made is not None and str(made).strip().isdigit() else None
     if wid is None and before is not None:
         # by the clock: each listing is an AppleScript call that can itself take its whole 30 s timeout,
@@ -381,6 +398,8 @@ def _make_window(app, ids, yids, make, wait, step, env, profile, name, named, se
                 yid = fresh.pop()
                 break
             if len(fresh) > 1:
+                if desktop:
+                    yid = _give_back(app, wid, fresh, desktop, env, move=alone)
                 break
             time.sleep(step)
     if yid is not None:
@@ -388,6 +407,29 @@ def _make_window(app, ids, yids, make, wait, step, env, profile, name, named, se
         if desktop:
             births.change(wid, placed=_place(yid, desktop, env) if place is None else place(yid, desktop))
     return wid, yid
+
+
+def _give_back(app: str, window: str, fresh: set[int], desktop: str, env: Mapping[str, str] | None = None,
+               move: bool = True) -> int | None:
+    """Another window of the browser opened in the same moment, and yabai's rule took whichever came first. No other script
+    was making one (`births.one_at_a_time`), so it is the person's, or `move` is False and it stays where it is. Which of the `fresh` ones is `window` is read from its corner, and the others that landed on
+    `desktop` go to the desktop in front, where they were opened. When it cannot be told, all of them go there, because a
+    window of the person's must never be hidden. Returns yabai's id of `window`, None when it could not be told."""
+    from . import desktops   # noqa: PLC0415
+    try:
+        listed = [w for w in desktops.all_windows(env=env) or [] if w.get("id") in fresh]
+        at = window_origin(window, app, env=env)
+        mine = match_by_origin(at, listed, app) if at else None
+        places = desktops.query("--spaces", env=env)
+        front = next((s.get("uuid") for s in places if s.get("has-focus")), None)
+        there = next((s["index"] for s in places if s.get("uuid") == desktop), None)
+        if move and front and there is not None and front != desktop:
+            for w in listed:
+                if w["id"] != mine and w.get("space") == there:
+                    desktops.move_window(w["id"], front, env=env)
+        return mine
+    except Exception:  # noqa: BLE001 - no yabai, or no answer
+        return None
 
 
 def _place(yabai: int, desktop: str, env: Mapping[str, str] | None = None) -> str:
@@ -1242,10 +1284,13 @@ def _run_within(url, code, wait_for, timeout, keep_open, window, key, app, state
     # run is never closed, whatever opened it.
     ending = _record_of(window, state) if (given and not keep_open) else None
     ok = False
+    if given and births.still_left(window):
+        births.change(window, lasts="kept")          # this run works in it, so nobody may close it meanwhile
     if owned:
         mine = kept(key, state=state, app=app, profile=profile) if (keep_open and key) else None
         if mine:
             window, yid, owned, reused = str(mine["window"]), mine.get("yabai"), False, True
+            births.change(window, lasts="kept")      # a run could not close it once, and now it is wanted again
         else:
             window, yid = new_window(app, profile=profile, lasts="process")
             if window is None:
