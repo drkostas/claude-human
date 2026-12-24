@@ -305,11 +305,11 @@ def test_yabai_is_told_where_the_window_goes_before_it_is_made(monkeypatch):
     assert [s.split(" ")[0] for s in said] == ["listed", "rule", "asked", "listed", "rule"]
 
 
-def _two_at_once(monkeypatch, *, ours, corner=(10.0, 10.0), front="D-0"):
+def _two_at_once(monkeypatch, *, ours, corner=(10.0, 10.0), front="D-0", told=None):
     """The person opens window 42 in the moment the script opens 41. `ours` is the desktop yabai put the script's on."""
     from claude_human import desktops
     moved, yours = [], 7 if ours != 7 else 1
-    monkeypatch.setattr(desktops, "expect", lambda *a, **k: "x")
+    monkeypatch.setattr(desktops, "expect", lambda *a, **k: "x" if told is None else told.append(a) or "x")
     monkeypatch.setattr(desktops, "unexpect", lambda *a, **k: None)
     monkeypatch.setattr(desktops, "all_windows", lambda **k: [
         {"id": 7, "app": brave.APP, "space": 7, "title": "", "frame": {"x": 1, "y": 1, "w": 5, "h": 5}},
@@ -365,7 +365,10 @@ def test_a_script_that_cannot_wait_longer_opens_its_window_and_moves_no_other(mo
     monkeypatch.setattr(brave, "_deadline", time.monotonic() + 0.2)
     with births.one_at_a_time() as held:
         assert held is True
-        got, moved = _two_at_once(monkeypatch, ours=1)
+        began, told = time.monotonic(), []
+        got, moved = _two_at_once(monkeypatch, ours=1, told=told)
+    assert told == [], "yabai gets no rule, which would take the other script's window"
+    assert time.monotonic() - began < 2, "the run's own time limit is kept"
     assert got == ("200", 41) and moved == [(41, "D-1")], "the other one may be another script's"
     monkeypatch.setattr(brave, "_deadline", None)
     monkeypatch.setattr(births.os, "open", lambda *a, **k: (_ for _ in ()).throw(OSError("full")))
