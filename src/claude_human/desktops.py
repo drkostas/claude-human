@@ -10,6 +10,9 @@ during a space animation).
 - Labels, never indices, leave this module as an identifier: indices renumber when yabai restarts or
   the user reorders desktops. A space's `uuid` is macOS's own identity and survives both; labels live
   in yabai's memory, so `relabel(uuid, label)` puts a forgotten one back.
+- yabai takes a number or a label and never a uuid, so an unnamed desktop can only be named by its number, and
+  that number changes when anything else makes or removes a desktop. `create`, `relabel` and `destroy` therefore
+  take turns across every program of the user (`_turn`), and each reads back which desktop got the label.
 - Nothing works while the console is locked: `query --windows` still lists (stale), but every command
   answers "could not locate the window to act on!". A locked screen also truncates a query's output
   ("[" and nothing after), which raises here as unreadable rather than reading as an empty machine.
@@ -20,6 +23,7 @@ from __future__ import annotations
 
 import contextlib
 import ctypes
+import fcntl
 import json
 import os
 import re
@@ -51,6 +55,32 @@ def _space(*args: str, yabai: str = YABAI, env: Mapping[str, str] | None = None)
     r = _run(["space", *args], yabai=yabai, env=env)
     if r.returncode != 0:
         raise RuntimeError(f"yabai space {' '.join(args)}: {r.stderr.strip()[:200] or 'failed'}")
+
+
+#: held by the one program that makes, names or removes a desktop now. One fixed path for the whole Mac on purpose, and
+#: not the temporary folder, which can differ from program to program
+LOCK = f"/tmp/claude-human-desktops-{os.getuid()}.lock"
+#: seconds a program waits for its turn
+TURN_S = 30.0
+
+
+@contextlib.contextmanager
+def _turn():
+    """The turn to make, name or remove a desktop, which a program that crashed gives back by itself."""
+    fd = os.open(LOCK, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    try:
+        until = time.monotonic() + TURN_S
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= until:
+                    raise RuntimeError(f"another program has been changing the desktops for {TURN_S:.0f} s") from None
+                time.sleep(0.05)
+        yield
+    finally:
+        os.close(fd)
 
 
 #: the most displays asked one at a time when the all-desktops query cannot be read
@@ -110,6 +140,35 @@ def index_of(label: str, *, yabai: str = YABAI, env: Mapping[str, str] | None = 
     return next((s["index"] for s in spaces(yabai=yabai, env=env) if s["label"] == label), None)
 
 
+def _name(uuid: str, label: str, *, yabai: str, env: Mapping[str, str] | None) -> int | None:
+    """Put `label` on the desktop `uuid` and return its index; None when no such desktop exists. The caller holds `_turn`.
+
+    The number can still change between the look and the command, because a person or another tool makes and removes
+    desktops too. So the desktop that got the label is read back by its uuid, and when it is the wrong one, that one
+    gets its own label back and the look is taken again."""
+    for _ in range(3):
+        before = {s["uuid"]: s for s in spaces(yabai=yabai, env=env)}
+        if uuid not in before:
+            return None
+        if before[uuid]["label"] == label:
+            return before[uuid]["index"]
+        said = None
+        try:
+            _space(str(before[uuid]["index"]), "--label", label, yabai=yabai, env=env)
+        except RuntimeError as e:
+            said = e
+        got = next((s for s in spaces(yabai=yabai, env=env) if s["label"] == label), None)
+        if got is not None and got["uuid"] == uuid:
+            return got["index"]
+        if got is None:
+            if said is not None:
+                raise said
+            continue
+        if got["uuid"] in before and before[got["uuid"]]["label"] != label:
+            _space(label, "--label", before[got["uuid"]]["label"], yabai=yabai, env=env)
+    raise RuntimeError(f"the label {label!r} did not stick on the desktop {uuid}")
+
+
 def create(label: str, *, yabai: str = YABAI, env: Mapping[str, str] | None = None) -> dict:
     """Make a new desktop carrying `label`; returns {"index", "uuid"}. The new desktop is found by
     the delta of uuids, never by "the last index": with two displays the new space is inserted
@@ -117,30 +176,32 @@ def create(label: str, *, yabai: str = YABAI, env: Mapping[str, str] | None = No
     every placement built on `index_of` ambiguous."""
     if not label:
         raise ValueError("a desktop needs a label")
-    before = spaces(yabai=yabai, env=env)
-    if any(s["label"] == label for s in before):
-        raise RuntimeError(f"a desktop labelled {label!r} already exists")
-    _space("--create", yabai=yabai, env=env)
-    after = spaces(yabai=yabai, env=env)
-    new = [s for s in after if s["uuid"] not in {b["uuid"] for b in before}]
-    if len(after) != len(before) + 1 or len(new) != 1:
-        raise RuntimeError(f"space --create exited 0 but the desktop count went "
-                           f"{len(before)} -> {len(after)}; nothing was created")
-    _space(str(new[0]["index"]), "--label", label, yabai=yabai, env=env)
-    idx = index_of(label, yabai=yabai, env=env)
+    with _turn():
+        before = spaces(yabai=yabai, env=env)
+        if any(s["label"] == label for s in before):
+            raise RuntimeError(f"a desktop labelled {label!r} already exists")
+        _space("--create", yabai=yabai, env=env)
+        after = spaces(yabai=yabai, env=env)
+        new = [s for s in after if s["uuid"] not in {b["uuid"] for b in before}]
+        if len(after) != len(before) + 1 or len(new) != 1:
+            raise RuntimeError(f"space --create exited 0 but the desktop count went "
+                               f"{len(before)} -> {len(after)}; nothing was created")
+        idx = _name(new[0]["uuid"], label, yabai=yabai, env=env)
     if idx is None:
-        raise RuntimeError(f"created desktop {new[0]['index']} but the label {label!r} did not stick")
+        raise RuntimeError(f"created the desktop {new[0]['uuid']}, and it was gone before it had the label {label!r}")
     return {"index": idx, "uuid": new[0]["uuid"]}
 
 
 def relabel(uuid: str, label: str, *, yabai: str = YABAI, env: Mapping[str, str] | None = None) -> bool:
     """Put `label` back on the desktop macOS knows as `uuid`. False when no such desktop exists any
-    more — the one case where "the desktop is gone" is true rather than assumed."""
-    idx = next((s["index"] for s in spaces(yabai=yabai, env=env) if s["uuid"] == uuid), None)
-    if idx is None:
-        return False
-    _space(str(idx), "--label", label, yabai=yabai, env=env)
-    return index_of(label, yabai=yabai, env=env) == idx
+    more — the one case where "the desktop is gone" is true rather than assumed. Raises when the label
+    did not end on that desktop."""
+    with _turn():
+        return _name(uuid, label, yabai=yabai, env=env) is not None
+
+
+def _own_label(uuid: str) -> str:
+    return "d-" + uuid.split("-")[0].lower()
 
 
 def label_for(uuid: str, *, yabai: str = YABAI, env: Mapping[str, str] | None = None) -> str | None:
@@ -152,21 +213,38 @@ def label_for(uuid: str, *, yabai: str = YABAI, env: Mapping[str, str] | None = 
         return None
     if s["label"]:
         return s["label"]
-    label = "d-" + uuid.split("-")[0].lower()
+    label = _own_label(uuid)
     return label if relabel(uuid, label, yabai=yabai, env=env) else None
 
 
 def destroy(label: str, uuid: str | None = None, *, yabai: str = YABAI,
             env: Mapping[str, str] | None = None) -> bool:
     """Remove the desktop carrying `label`. True if it is gone afterwards, whether or not it was
-    there to begin with, so a cleanup run twice does not fail the second time. A forgotten label is
-    not a gone desktop: with the `uuid` recorded at creation, the label is put back first. macOS
-    refuses to destroy the visible space; that raises, because the user may be looking at it."""
-    if index_of(label, yabai=yabai, env=env) is None:
-        if uuid is None or not relabel(uuid, label, yabai=yabai, env=env):
+    there to begin with, so a cleanup run twice does not fail the second time. macOS refuses to destroy
+    the visible space; that raises, because the user may be looking at it.
+
+    Give the `uuid` recorded at creation: then that desktop is removed and never another one. A label it
+    lost is put back first, and one that stands on another desktop now is no reason to remove that one.
+
+    A label was once written by a number that had just changed, so it stood on a desktop of the user, and the
+    clean-up that trusted the label removed that desktop."""
+    with _turn():
+        if uuid is None:
+            if index_of(label, yabai=yabai, env=env) is None:
+                return True
+            _space(label, "--destroy", yabai=yabai, env=env)
+            return index_of(label, yabai=yabai, env=env) is None
+        now = spaces(yabai=yabai, env=env)
+        mine = next((s for s in now if s["uuid"] == uuid), None)
+        if mine is None:
             return True
-    _space(label, "--destroy", yabai=yabai, env=env)
-    return index_of(label, yabai=yabai, env=env) is None
+        by = mine["label"]
+        if not by:
+            by = label if all(s["label"] != label for s in now) else _own_label(uuid)
+            if _name(uuid, by, yabai=yabai, env=env) is None:
+                return True
+        _space(by, "--destroy", yabai=yabai, env=env)       # by its label, which no change of the numbers can move
+        return all(s["uuid"] != uuid for s in spaces(yabai=yabai, env=env))
 
 
 def move_to(label: str, index: int, *, yabai: str = YABAI, env: Mapping[str, str] | None = None) -> bool:

@@ -1,0 +1,1 @@
+`desktops.create`, `relabel` and `destroy` take turns across programs and read back which desktop got a label. A label written by a number that had just changed could stand on another desktop, and `destroy` then removed that one. With a `uuid`, `destroy` removes that desktop and no other.
