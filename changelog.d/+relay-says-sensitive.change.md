@@ -1,0 +1,1 @@
+expo-ntfy 0.10.0, the notification relay's payload has `sensitive`, Android's own mark on a text that holds something like a one-time code. Android 15 and later show a listener they do not trust a notice in place of such a text, and the notice is translated, so the mark is the only sign that works in every language. It is null where Android cannot say.
