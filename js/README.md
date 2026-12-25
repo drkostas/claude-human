@@ -17,7 +17,7 @@ npm install @drkostas/expo-ntfy
 The same tarball is attached to the GitHub release of the version's tag, `expo-ntfy-v<version>`, and installs from there by URL:
 
 ```bash
-npm install https://github.com/drkostas/claude-human/releases/download/expo-ntfy-v0.9.0/drkostas-expo-ntfy-0.9.0.tgz
+npm install https://github.com/drkostas/claude-human/releases/download/expo-ntfy-v0.10.0/drkostas-expo-ntfy-0.10.0.tgz
 ```
 
 It expects `expo`, `expo-notifications`, `react` and `react-native` in the app, and `expo-background-task` and `expo-task-manager` if you use the background poll.
@@ -63,6 +63,10 @@ The topic URL comes from `EXPO_PUBLIC_NTFY_URL` at prebuild time, or from the `u
 | `subTextTagPrefix` | empty, so no tag is shown |
 | `ongoingChannelId`, `ongoingChannelName`, `ongoingChannelDescription` | `ntfy_connection`, `Connection`, a short text |
 | `ongoingTitle`, `ongoingText` | `<expo.name> is connected`, `waiting for messages` |
+| `keyTagPrefix` | empty, so every message is a notification of its own |
+| `clearTag` | empty, so no message removes a notification |
+| `stayTag` | empty, so every notification goes at a tap |
+| `stayStopLabel` | empty, so such a line has no stop button |
 | `logTag` | `NtfyService` |
 
 What it writes at prebuild.
@@ -80,7 +84,7 @@ A phone that restarts leaves nothing on the network to say so. With a start repo
 {"uptime_s": 4521.3, "why": "connected"}
 ```
 
-`uptime_s` is how long the phone has run in seconds, counting the time it slept (`SystemClock.elapsedRealtime`). Subtract it from your own clock to get the moment the phone started. Using the receiver's clock means a phone whose own clock is wrong still reads right, and a moment that moved by more than the report's delay means the phone restarted. `why` is `connected` for a report sent when the socket opened and `again` for a scheduled one. The request carries `Authorization: Bearer <token>` when `startReportToken` or `EXPO_PUBLIC_NTFY_START_REPORT_TOKEN` is set. Like the ntfy token it is part of the app you ship, so give it only the right to make this report. A report that fails is logged and dropped, since the next one is the retry. With no URL, nothing is sent and the build fields are empty.
+`uptime_s` is how long the phone has run in seconds, counting the time it slept (`SystemClock.elapsedRealtime`). Subtract it from your own clock to get the moment the phone started. Using the receiver's clock means a phone whose own clock is wrong still reads right, and a moment that moved by more than the report's delay means the phone restarted. `why` is `connected` for a report sent when the socket opened and `again` for a scheduled one. The request carries `Authorization: Bearer <token>` when `startReportToken` or `EXPO_PUBLIC_NTFY_START_REPORT_TOKEN` is set. Like the ntfy token it is part of the app you ship, so give it only the right to make this report. With a `stayTag`, the report also carries `"dismissed": ["build-7"]`, the keys of the lines the person swiped away (at most the last 20, oldest first). A swipe sends a report at once, with `why` as `dismissed`, and every later report repeats the list, so your server can stop sending a line nobody wants. A report that fails is logged and dropped, since the next one is the retry. With no URL, nothing is sent and the build fields are empty.
 
 ### A server that requires authentication
 
@@ -96,6 +100,8 @@ A message's click URL opens the app only when it starts with `linkPrefix`. A not
 - Each `view` action becomes a button, up to three, in the order they came. A button opens its URL in the app the same way a tap opens `click`, and only when the URL starts with `linkPrefix`. `http` and `broadcast` actions are not drawn. A button whose action says `"clear": true` removes the notification and then opens its URL, as in ntfy's own app. It goes through a small activity of the plugin's (`NtfyTapActivity`, not exported, with no window), because Android 12 and later do not let a receiver or service started from a notification open an activity, while an activity may. A button without `clear` opens its URL and leaves the notification in the tray, since Android removes a notification by itself only when its body is tapped.
 - The priority picks one of three channels. At `alarmPriority` or above (5 by default) the message rings the alarm channel, which plays the phone's alarm sound as an alarm. At `chimePriority` or above (4) it chimes on the alert channel, which keeps the id messages were posted on before there were three channels. Below that it is silent, in the tray with no sound. ntfy's default priority is 3, so set `chimePriority` to 3 if a message published without a priority should still make a sound.
 - Do Not Disturb lets the alarm through wherever it lets alarms through. The alarm channel also asks to bypass Do Not Disturb, and Android keeps that only when the app has Do Not Disturb access, which the person grants in the system settings. The app is listed there because the manifest asks for `ACCESS_NOTIFICATION_POLICY`.
+- With `keyTagPrefix` set (for example `"key:"`), a tag such as `key:build-7` names the notification. A later message with the same key replaces it in its place, and one that also carries `clearTag` removes it.
+- With `stayTag` set as well (for example `"stay"`), a message that carries it is a line that follows something for hours or days. Each message replaces the one before it, a tap opens its link and leaves the line in the tray, and "clear all" leaves it too. On Android 14 and later the person can swipe it away, and then no later message with that key is shown, not even after a restart. With `stayStopLabel` (for example `"Stop"`) the line also has a button that does what the swipe does, without opening the app. To follow the same thing again, use a new key. For the end, send a last message with the same key and without `stayTag`, at a priority that chimes if you want a sound.
 - With `subTextTagPrefix` set (for example `"area:"`), the first tag that starts with it is shown, without the prefix, next to the app's name in the notification's header.
 - Android fixes a channel's sound when the channel is created. The person can still change each channel's sound in the app's notification settings.
 

@@ -151,7 +151,7 @@ describe("plugin helpers", () => {
     plugin.addManifestEntries(manifest, app);
     expect((manifest["uses-permission"] as unknown[]).length).toBe(5);
     expect((app.service as unknown[]).length).toBe(1);
-    expect((app.receiver as unknown[]).length).toBe(1);
+    expect((app.receiver as unknown[]).length).toBe(2);
     expect((app.activity as unknown[]).length).toBe(1);
   });
 
@@ -201,7 +201,8 @@ describe("what a message shows", () => {
 
   it("draws each view action into the app as a button, at most three, each with its own request code", async () => {
     const { kotlin } = await prebuild({}, ENV);
-    expect(fn(kotlin, "handle")).toContain('for ((label, tap) in buttons(id, shown, f.optJSONArray("actions"))) addAction(0, label, tap)');
+    expect(fn(kotlin, "handle")).toContain('val links = buttons(id, shown, f.optJSONArray("actions"))');
+    expect(fn(kotlin, "handle")).toContain("for ((label, tap) in links) addAction(0, label, tap)");
     const buttons = fn(kotlin, "buttons");
     expect(buttons).toContain("if (out.size == MAX_BUTTONS) break");
     expect(buttons).toContain('a.optString("action") != "view"');
@@ -290,6 +291,41 @@ describe("what a message shows", () => {
     expect(handle).toContain(".notify(shown, n)");
     // the clear is checked before anything is drawn, so a clear message never shows
     expect(handle.indexOf(".cancel(shown)")).toBeLessThan(handle.indexOf("NotificationCompat.Builder"));
+  });
+
+  it("a message with the stay tag is a line a tap leaves, and its swipe is remembered by its key", async () => {
+    const plain = await prebuild({}, ENV);
+    expect(plain.kotlin).toContain('private const val STAY_TAG = ""');
+    const { kotlin, manifest } = await prebuild({ keyTagPrefix: "key:", stayTag: "stay" }, ENV);
+    expect(kotlin).toContain('private const val STAY_TAG = "stay"');
+    const handle = fn(kotlin, "handle");
+    expect(handle).toContain('val stays = key != null && STAY_TAG.isNotEmpty() && hasTag(f.optJSONArray("tags"), STAY_TAG)');
+    expect(handle).toContain(".setAutoCancel(!stays)");
+    expect(handle).toContain(".setOngoing(stays)");
+    expect(handle).toContain("setDeleteIntent(gone)");
+    // the stop button does what the swipe does, and is there only when it has a label
+    expect(handle).toContain("if (stop) addAction(0, STAY_STOP_LABEL, gone)");
+    expect(kotlin).toContain('private const val STAY_STOP_LABEL = ""');
+    // a line the person swiped away is dropped before anything is drawn
+    const dropped = handle.indexOf("if (key != null && key in Dismissed.keys(this)) return");
+    expect(dropped).toBeGreaterThan(0);
+    expect(dropped).toBeLessThan(handle.indexOf("NotificationCompat.Builder"));
+    expect(manifest).toMatch(/<receiver android:name="\.NtfyDismissReceiver" android:exported="false"\s*\/>/);
+  });
+
+  it("the report tells which lines were swiped away, and only when there is one", async () => {
+    const { kotlin } = await prebuild({ keyTagPrefix: "key:", stayTag: "stay" }, ENV);
+    const report = kotlin.slice(kotlin.indexOf("fun postStartReport("), kotlin.indexOf("object Dismissed"));
+    expect(report).toContain('if (gone.isNotEmpty()) body.put("dismissed", JSONArray(gone))');
+    expect(kotlin).toContain('postStartReport(context, "dismissed")');
+  });
+
+  it("refuses a stay tag it could not keep", () => {
+    const url = "https://a.example/b";
+    expect(() => plugin.resolveOptions(BASE, { url, stayTag: "stay" })).toThrow(/keyTagPrefix/);
+    expect(() => plugin.resolveOptions(BASE, { url, stayStopLabel: "Stop" })).toThrow(/stayTag/);
+    expect(() => plugin.resolveOptions(BASE, { url, keyTagPrefix: "key:", stayTag: "x", clearTag: "x" })).toThrow(/differ/);
+    expect(plugin.resolveOptions(BASE, { url, keyTagPrefix: "key:", stayTag: "stay", clearTag: "clear" }).stayTag).toBe("stay");
   });
 
   it("uses the options for the new channels and the priorities, and refuses bad ones", async () => {
