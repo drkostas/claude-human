@@ -103,3 +103,26 @@ def test_a_small_picture_is_its_own_copy_and_a_bad_id_has_none(tmp_path, store_d
     assert pictures.thumb(p["id"]) == store_dir / f"{p['id']}.png"
     assert pictures.thumb("../../etc/passwd") is None
     assert pictures.thumb("0" * 64) is None
+
+
+@pytest.mark.skipif(shutil.which("sips") is None, reason="needs sips (macOS)")
+def test_a_picture_small_enough_for_a_card_still_gets_a_smaller_copy(tmp_path, store_dir):
+    # a noisy picture that is under the size a card keeps, and far over what a copy of 400 pixels needs
+    import os as _os
+    w, h = 200, 170
+    rows = b"".join(b"\x00" + _os.urandom(3 * w) for _ in range(h))
+    def chunk(tag, data):
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+    src = tmp_path / "noisy.png"
+    src.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+                    + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+    p = pictures.store(src)
+    assert pictures._keep_bytes(400) < p["bytes"] < pictures.THUMB_KEEP_BYTES
+    assert pictures.thumb(p["id"]).parent == store_dir                     # the card shows it as it is
+    small = pictures.thumb(p["id"], 400)
+    assert small.parent.name == "thumbs" and small.stat().st_size < p["bytes"]
+
+
+def test_what_a_copy_may_keep_follows_its_size():
+    assert pictures._keep_bytes(pictures.THUMB_SIDE) == pictures.THUMB_KEEP_BYTES == pictures._keep_bytes(1600)
+    assert pictures._keep_bytes(450) == pictures.THUMB_KEEP_BYTES // 4
