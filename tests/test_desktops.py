@@ -17,6 +17,7 @@ class FakeYabai:
         self.windows = [{"id": 7, "space": 2, "has-focus": False}, {"id": 8, "space": 1, "has-focus": True}]
         self.focus_works = True
         self.commands = []
+        self.renumber = []
 
     def run(self, cmd, **k):
         class R:
@@ -39,9 +40,15 @@ class FakeYabai:
                     self.spaces.append({"uuid": f"U{len(self.spaces) + 1}", "index": len(self.spaces) + 1,
                                         "label": "", "is-visible": False})
             elif len(rest) == 3 and rest[1] == "--label":
+                if self.renumber:
+                    self.renumber.pop()(self)         # another program changed the desktops just before this command
                 for s in self.spaces:
-                    if str(s["index"]) == rest[0]:
+                    if rest[0] in (str(s["index"]), s["label"]):
+                        for other in self.spaces:     # yabai moves a label, two desktops never carry the same one
+                            if other["label"] == rest[2]:
+                                other["label"] = ""
                         s["label"] = rest[2]
+                        break
             elif len(rest) == 2 and rest[1] == "--destroy":
                 self.spaces = [s for s in self.spaces if s["label"] != rest[0]]
             elif rest[0] == "--focus":
@@ -55,8 +62,9 @@ class FakeYabai:
 
 
 @pytest.fixture
-def fake(monkeypatch):
+def fake(monkeypatch, tmp_path):
     f = FakeYabai()
+    monkeypatch.setattr(desktops, "LOCK", str(tmp_path / "turn.lock"))
     monkeypatch.setattr(desktops.subprocess, "run", f.run)
     return f
 
@@ -88,6 +96,58 @@ def test_a_forgotten_label_is_put_back_before_destroy(fake):
     assert desktops.index_of("mine") is None
     assert desktops.destroy("mine", "U2") is True          # gone twice is still True
     assert desktops.relabel("U-gone", "x") is False
+
+
+def _a_desktop_comes_first(f):
+    """Another program puts a desktop in front, so every number grows by one."""
+    for x in f.spaces:
+        x["index"] += 1
+    f.spaces.insert(0, {"uuid": "U0", "index": 1, "label": "", "is-visible": False})
+
+
+def test_a_label_ends_on_the_desktop_it_was_meant_for_when_the_numbers_change(fake):
+    # three programs that each made and removed a desktop took the label off a person's own one that way
+    fake.renumber = [_a_desktop_comes_first]
+    assert desktops.relabel("U2", "mine") is True
+    assert {s["uuid"]: s["label"] for s in fake.spaces} == {"U0": "", "U1": "one", "U2": "mine"}
+
+
+def test_an_empty_label_takes_off_the_one_of_that_desktop_and_no_other(fake):
+    fake.spaces.append({"uuid": "U3", "index": 3, "label": "work", "is-visible": False})
+    fake.renumber = [_a_desktop_comes_first]
+    assert desktops.relabel("U3", "") is True and desktops.relabel("U2", "") is True
+    assert {s["uuid"]: s["label"] for s in fake.spaces} == {"U0": "", "U1": "one", "U2": "", "U3": ""}
+
+
+def test_a_new_desktop_is_named_although_the_numbers_change(fake):
+    fake.renumber = [_a_desktop_comes_first]
+    assert desktops.create("work") == {"index": 4, "uuid": "U3"}
+    assert {s["uuid"]: s["label"] for s in fake.spaces} == {"U0": "", "U1": "one", "U2": "", "U3": "work"}
+
+
+def test_a_label_that_never_ends_on_its_desktop_raises_and_every_other_label_stays(fake):
+    fake.renumber = [_a_desktop_comes_first] * 9
+    with pytest.raises(RuntimeError, match="did not stick"):
+        desktops.relabel("U2", "mine")
+    assert [s["label"] for s in fake.spaces if s["label"]] == ["one"]
+
+
+def test_destroy_with_a_uuid_never_removes_another_desktop_that_carries_the_label(fake):
+    fake.spaces.append({"uuid": "U3", "index": 3, "label": "mine", "is-visible": False})
+    assert desktops.destroy("mine", "U2") is True          # U2 lost its label, and U3 carries it
+    assert [s["uuid"] for s in fake.spaces] == ["U1", "U3"]
+    assert desktops.destroy("mine", "U2") is True and [s["uuid"] for s in fake.spaces] == ["U1", "U3"]
+
+
+def test_two_programs_take_turns_with_the_desktops(fake, monkeypatch):
+    monkeypatch.setattr(desktops, "TURN_S", 0.1)
+    with desktops._turn():
+        fake.commands.clear()
+        for change in (lambda: desktops.create("work"), lambda: desktops.relabel("U2", "x"), lambda: desktops.destroy("one")):
+            with pytest.raises(RuntimeError, match="another program"):
+                change()
+        assert fake.commands == []
+    assert desktops.create("work")["uuid"] == "U3"
 
 
 def test_label_for_makes_a_stable_label_from_the_uuid(fake):
