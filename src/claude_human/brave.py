@@ -1059,7 +1059,9 @@ def run(url: str, code: str, *, wait_for: str = READY, timeout: float = 40, keep
         window: str | None = None, key: str | None = None, app: str = APP,
         state: Path = STATE, blocker=None, profile: str | None = None, new_profile: bool = False) -> dict:
     """Run `code` on `url` in a window of the browser. Returns {"result", "window", "yabai",
-    "reused", "ended"}, where "ended" says that this run closed a window a kept run had made. The script may be async: it assigns its answer to window.__claude_r (a string); when it
+    "reused", "ended"}, where "ended" is True when this run closed a window a kept run had made, None when it
+    was to close it and the browser did not say that it is gone, and False when there was none to
+    close. The script may be async: it assigns its answer to window.__claude_r (a string); when it
     does not, the value of its last expression is the result. A window this opened is closed unless
     `keep_open`. One passed as `window` is closed at the end of a run that succeeds, without `keep_open`,
     only when a kept run made it (the last step of a flow of several), and its record goes with it; any
@@ -1340,7 +1342,8 @@ def _run_within(url, code, wait_for, timeout, keep_open, window, key, app, state
             time.sleep(0.5)
         result = _answer(window, code, app, blocker, timeout)
         ok = True
-        return {"result": result, "window": window, "yabai": yid, "reused": reused, "ended": bool(ending)}
+        out = {"result": result, "window": window, "yabai": yid, "reused": reused, "ended": None if ending else False}
+        return out                              # "ended" is filled below, once the browser has said so
     finally:
         # a window this run opened to keep is worth nothing to anybody when the run failed and no key leads back to it
         if owned and keep_open and (ok or key):
@@ -1351,7 +1354,9 @@ def _run_within(url, code, wait_for, timeout, keep_open, window, key, app, state
             # gets CLOSE_GRACE seconds of its own
             if not (blocker or blocked_by)():
                 _deadline = None
-                close_window(window, app)
+                gone = close_window(window, app)
+                if ending and ok:
+                    out["ended"] = gone or None
                 if ending:
                     ending.unlink(missing_ok=True)
 
@@ -2306,6 +2311,8 @@ def main(argv: list[str]) -> int:
     elif out.get("ended"):
         print(f"WINDOW {out['window']} CLOSED, since a run with --window and no --keep-open is the last step of "
               f"its flow. Pass --keep-open on every step but the last", file=sys.stderr)
+    elif out.get("ended", False) is None:
+        print(f"WINDOW {out['window']} was to be closed, and {opt('--app', APP)} did not say that it is gone", file=sys.stderr)
     print(out["result"])
     return 0
 

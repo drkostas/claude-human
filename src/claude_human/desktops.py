@@ -240,9 +240,9 @@ def view_kept(app: str, *, idle=_person_idle, wait: float = JUMP_S, step: float 
     A person who changed the desktop during the block keeps theirs: when they used the keyboard or the mouse meanwhile, or
     when that cannot be read, the screen is only taken back from a window of `app`. In a block of more than a second or
     two they may have gone to a window of `app` themselves, so say `only_untouched` there, and any input leaves the
-    screen alone. `leave` is asked after the block, and True leaves it too: it is for a caller who knows that
-    the screen was moved on purpose meanwhile, without a key, such as for a person who looks from a phone. Nothing is raised when yabai is missing or silent; the screen then stays as
-    it is."""
+    screen alone. `leave` is asked after the block, and True leaves it too: it is for a caller who knows that the screen
+    was moved on purpose meanwhile, without a key, such as for a person who looks from a phone. Nothing is raised when
+    yabai is missing or silent; the screen then stays as it is."""
     since = time.monotonic()        # before the look, which takes a while: a key pressed during it is the person's too
     before = _view(yabai=yabai, env=env)
     try:

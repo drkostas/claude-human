@@ -1,0 +1,1 @@
+`brave.run` and the `brave` command say that a kept window was closed only when the browser no longer lists it. `ended` is None, and the command says so in words, when the window was to be closed and the browser did not say that it is gone.

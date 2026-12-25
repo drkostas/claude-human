@@ -57,8 +57,13 @@ def test_only_the_browser_this_call_started_is_ended():
 @pytest.mark.skipif(sys.platform != "darwin", reason="the arguments are read from the macOS kernel")
 def test_a_process_is_found_by_the_mark_in_its_arguments():
     p = [subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)", *extra]) for extra in (["--mark-1"], [])]
+    pids = {x.pid for x in p}
     try:
-        assert page_picture._marked({x.pid for x in p}, "mark-1") == {p[0].pid}
+        # a framework Python starts itself a second time, and for some milliseconds the kernel has no arguments for it
+        until = time.monotonic() + 10
+        while len(page_picture._marked(pids, "time.sleep(60)")) < 2 and time.monotonic() < until:
+            time.sleep(0.01)
+        assert page_picture._marked(pids, "mark-1") == {p[0].pid}
     finally:
         for x in p:
             x.kill()

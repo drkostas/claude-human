@@ -1221,6 +1221,8 @@ def _closing(monkeypatch, tab):
     def osa(script, *a, **k):
         if "close (first window" in script:
             closed.append(script)
+        if script.endswith("get id of every window"):
+            return 0, "" if closed else "7"
         return inner(script, *a, **k)
     monkeypatch.setattr(brave, "osa", osa)
     return closed
@@ -1269,6 +1271,19 @@ def test_the_command_says_when_it_closed_the_window_and_how_to_keep_it(monkeypat
     monkeypatch.setattr(brave, "run", lambda *a, **k: {**answer, "ended": False})
     assert brave.main(["-", str(js), "--window", "7"]) == 0
     assert "CLOSED" not in capsys.readouterr().err
+    monkeypatch.setattr(brave, "run", lambda *a, **k: {**answer, "ended": None})
+    assert brave.main(["-", str(js), "--window", "7"]) == 0
+    said = capsys.readouterr().err
+    assert "CLOSED" not in said and "did not say that it is gone" in said
+
+
+def test_a_run_says_it_closed_a_window_only_when_the_browser_said_so(monkeypatch, tmp_path):
+    for gone, ended in ((True, True), (False, None), (None, None)):
+        tab = FakeTab("https://app.example.org/", {"https://app.example.org/": "done"})
+        _closing(monkeypatch, tab)
+        monkeypatch.setattr(brave, "close_window", lambda *a, gone=gone, **k: gone)
+        brave.keep("claude-a", "7", None, state=tmp_path)
+        assert brave.run("-", "1", window="7", state=tmp_path)["ended"] is ended
 
 
 def test_a_window_no_kept_run_made_is_never_closed(monkeypatch, tmp_path):
