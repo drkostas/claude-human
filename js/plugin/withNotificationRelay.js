@@ -26,6 +26,9 @@
  *   sender           the notification's title (the sender, in a one-to-one chat)
  *   text             the notification's text
  *   is_group         whether the app marks it a group conversation
+ *   sensitive        whether Android marked the text as sensitive (a one-time code, for example), null when
+ *                    this Android cannot say. Android 15 and later replace such a text for a listener
+ *                    they do not trust, so text is then their notice and not the sender's words.
  *   messages         for a MessagingStyle notification, each message's sender, text and time (at)
  *
  * Options:
@@ -167,7 +170,7 @@ class NotificationRelayService : NotificationListenerService() {
         worker.execute { flush() }
     }
 
-    override fun onNotificationPosted(sbn: StatusBarNotification) {
+    override fun onNotificationPosted(sbn: StatusBarNotification, ranking: RankingMap) {
         if (sbn.packageName !in PACKAGES || sbn.packageName == packageName) return
         val n = sbn.notification ?: return
         if (n.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
@@ -176,8 +179,18 @@ class NotificationRelayService : NotificationListenerService() {
             if (sent.containsKey(once)) return
             sent[once] = true
         }
-        val payload = payloadOf(sbn, n) ?: return
+        val payload = payloadOf(sbn, n)?.put("sensitive", sensitive(ranking, sbn.key) ?: JSONObject.NULL) ?: return
         worker.execute { deliver(payload.toString()) }
+    }
+
+    /** Android's own mark on this notification, null where it has none to give. Ranking.hasSensitiveContent came with
+     *  Android 15 and is left out of the public android.jar, though any app may call it (Android's non-SDK list says
+     *  sdk), so it is called by its name. */
+    private fun sensitive(all: RankingMap, key: String): Boolean? = try {
+        val r = Ranking()
+        if (all.getRanking(key, r)) Ranking::class.java.getMethod("hasSensitiveContent").invoke(r) as? Boolean else null
+    } catch (e: Exception) {
+        null
     }
 
     private fun text(x: Bundle, name: String): String? = x.getCharSequence(name)?.toString()

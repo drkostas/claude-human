@@ -91,6 +91,14 @@ describe("what the listener forwards", () => {
     expect(kotlin).toContain("val body = if (big != null && big.length > (short?.length ?: 0)) big else short");
   });
 
+  it("says whether Android marked the text as sensitive, and null where Android cannot say", () => {
+    expect(kotlin).toContain("override fun onNotificationPosted(sbn: StatusBarNotification, ranking: RankingMap)");
+    expect(kotlin).toContain('.put("sensitive", sensitive(ranking, sbn.key) ?: JSONObject.NULL)');
+    // the method is not in the public android.jar, so a direct call would not compile
+    expect(kotlin).toContain('Ranking::class.java.getMethod("hasSensitiveContent").invoke(r) as? Boolean else null');
+    expect(kotlin).not.toContain("r.hasSensitiveContent()");
+  });
+
   it("queues what the endpoint did not take, bounded, and never logs a notification's text", () => {
     expect(kotlin).toContain("takeLast(QUEUE_MAX)");
     expect(kotlin).toContain("private const val QUEUE_MAX = 200");

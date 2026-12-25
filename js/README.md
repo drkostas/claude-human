@@ -141,7 +141,8 @@ A second config plugin, `@drkostas/expo-ntfy/notification-relay`, adds an Androi
 ```
 
 - The endpoint comes from `EXPO_PUBLIC_NOTIFICATION_RELAY_URL` (or the `url` option) and must be https, never the build machine. A token from `EXPO_PUBLIC_NOTIFICATION_RELAY_TOKEN` (or `token`) is sent as `Authorization: Bearer <token>`.
-- Each payload has `app`, `key`, `posted_at`, `conversation`, `conversation_id`, `sender`, `text`, `is_group`, and `messages` (each `sender`, `text`, `at`) for a MessagingStyle notification.
+- Each payload has `app`, `key`, `posted_at`, `conversation`, `conversation_id`, `sender`, `text`, `is_group`, `sensitive`, and `messages` (each `sender`, `text`, `at`) for a MessagingStyle notification.
+- `sensitive` is Android's own mark on a text that holds something like a one-time code, and null where Android cannot say. Android 15 and later show a notice in place of such a text to a listener they do not trust, so a payload with `sensitive` true may carry that notice and not the sender's words. The mark says it in every language of the phone, where the notice itself is translated.
 - Only the listed packages are forwarded, never the app's own notifications and never a group summary. Each notification is sent once. What the endpoint does not take waits in a file queue of at most `queueMax` payloads (200) and is sent again with a backoff. The service logs counts, never a notification's text.
 - Android asks the person to grant notification access once. Over adb it needs no taps, `adb shell cmd notification allow_listener <app package>/<package>.NotificationRelayService`.
 
