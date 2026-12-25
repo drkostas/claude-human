@@ -1,0 +1,1 @@
+`android.in_use` and `claude-human android in-use` say whether a person may be using a phone now, so a program that is about to open something there or replace an app can wait. The phone is in use while its screen is on and unlocked, while an app shows over the lock screen, and during a call. It reads once and touches nothing, and a phone that does not answer counts as in use.

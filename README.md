@@ -293,6 +293,11 @@ another window has focus, and refuses when the focus or the lock changed during 
 that failed quietly cannot hand back another app's screen. Nodes of other packages are left out and
 counted (`left_out`); `--no-start` refuses instead of starting the app, and `--xml` saves the tree.
 
+`android in-use` says whether a person may be using the phone now, for a program that is about to open
+something there or replace an app. The phone is in use while its screen is on and unlocked, while an app
+shows over the lock screen, and during a call. It reads once and touches nothing. A phone that does not
+answer counts as in use, so the program waits (exit 0 in use, 1 free, `--json` for the reason).
+
 ## A pinch on a phone, and reading the page it changed
 
 ```bash

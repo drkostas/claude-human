@@ -377,3 +377,51 @@ def test_a_shade_on_a_casting_phones_own_screen_is_still_refused():
     f = Fake([cast(SHADE)], dumps=(tree(node("secret")),))
     r = read(f, start=False)
     assert r["outcome"] == "refused" and r["nodes"] is None
+
+
+def phone_lines(wake="Awake", keyguard="false", occluded="false", call=0, mode="MODE_NORMAL"):
+    """IN_USE's lines as an Android 17 phone prints them."""
+    return (f"  mWakefulness={wake}\nmKeyguardOccluded={occluded}\nisKeyguardShowing={keyguard}\n"
+            f"    mCallState={call}\n- Actual mode = {mode}\n")
+
+
+def test_a_phone_is_in_use_while_it_is_unlocked_with_the_screen_on_or_in_a_call():
+    assert android.in_use_why(phone_lines()) == "the screen is on and unlocked"
+    assert "over the lock screen" in android.in_use_why(phone_lines(keyguard="true", occluded="true"))
+    assert "call state 2" in android.in_use_why(phone_lines(wake="Asleep", keyguard="true", call=2))
+    assert "MODE_IN_COMMUNICATION" in android.in_use_why(phone_lines(wake="Asleep", mode="MODE_IN_COMMUNICATION"))
+
+
+def test_a_locked_or_dark_phone_is_free():
+    assert android.in_use_why(phone_lines(keyguard="true")) is None
+    assert android.in_use_why(phone_lines(wake="Dozing", keyguard="true")) is None
+    # the screen went off and the lock has not come yet: nobody looks at it
+    assert android.in_use_why(phone_lines(wake="Asleep")) is None
+
+
+def test_what_the_phone_did_not_say_counts_as_in_use():
+    assert "whether its screen is on" in android.in_use_why("isKeyguardShowing=true\n")
+    assert "whether it is locked" in android.in_use_why("mWakefulness=Awake\n")
+    assert android.in_use("dev", run=lambda argv: (1, "error: device offline")) == "the phone does not answer over adb"
+    assert android.in_use("dev", run=lambda argv: (0, "\n")) == "the phone does not answer over adb"
+
+
+def test_in_use_reads_once_and_touches_nothing():
+    calls = []
+
+    def run(argv):
+        calls.append(list(argv))
+        return 0, phone_lines(wake="Dozing", keyguard="true")
+
+    assert android.in_use("dev", run=run) is None
+    assert calls == [["-s", "dev", "shell", android.IN_USE]]
+    assert not any(word in android.IN_USE for word in ("input ", "am start", "uiautomator", "svc "))
+
+
+def test_the_in_use_command_says_it_and_exits_by_it(monkeypatch, capsys):
+    monkeypatch.setattr(android, "_runner", lambda adb, env: lambda argv: (0, phone_lines()))
+    assert android.main(["in-use", "--serial", "dev"]) == 0
+    assert capsys.readouterr().out == "IN USE: the screen is on and unlocked\n"
+    monkeypatch.setattr(android, "_runner", lambda adb, env: lambda argv: (0, phone_lines(wake="Dozing")))
+    assert android.main(["in-use", "--serial", "dev", "--json"]) == 1
+    assert json.loads(capsys.readouterr().out) == {"in_use": False, "why": None}
