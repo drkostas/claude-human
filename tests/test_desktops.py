@@ -217,3 +217,109 @@ def test_without_a_session_or_the_call_nothing_is_called_hidden(monkeypatch):
     monkeypatch.undo()
     assert desktops.shown([1], library="/no/such/library") == {1: None}
     assert desktops.shown([]) == {}
+
+
+def _screen(monkeypatch, *, jumps_to=2, front_app="Browser"):
+    """A Mac with desktops 1 to 3 that yabai speaks for. `jump()` is what macOS does by itself."""
+    state = {"shown": 1, "front": {"id": 10, "app": "Editor"}, "focused": []}
+    windows = {1: {"id": 10, "app": "Editor"}, 2: {"id": 20, "app": front_app}, 3: None}
+
+    def query(what, **_k):
+        if what == "--spaces":
+            return [{"uuid": f"D-{i}", "index": i, "is-visible": i == state["shown"], "has-focus": i == state["shown"]} for i in (1, 2, 3)]
+        return [{**w, "has-focus": w == state["front"]} for w in windows.values() if w]
+
+    def show(index):
+        state.update(shown=index, front=windows[index])
+
+    def focus(index, **_k):
+        state["focused"].append(index)
+        state.update(shown=index, front=None)
+        return True
+
+    def focus_window(window, **_k):
+        state["focused"].append(("window", window))
+        state["front"] = next(w for w in windows.values() if w and w["id"] == window)
+        return True
+
+    monkeypatch.setattr(desktops, "query", query)
+    monkeypatch.setattr(desktops, "focus", focus)
+    monkeypatch.setattr(desktops, "focus_window", focus_window)
+    state["jump"] = lambda: show(jumps_to)
+    return state
+
+
+def test_a_jump_is_taken_back_with_the_window_that_was_in_front(monkeypatch):
+    s = _screen(monkeypatch)
+    with desktops.view_kept("Browser", idle=lambda: 3600.0, step=0.01):
+        s["jump"]()
+    assert s["shown"] == 1 and s["focused"] == [1, ("window", 10)]
+
+
+def test_a_jump_that_comes_after_the_block_is_waited_for(monkeypatch):
+    import threading
+    s = _screen(monkeypatch)
+    with desktops.view_kept("Browser", idle=lambda: 3600.0, wait=5.0, step=0.01):
+        late = threading.Timer(0.1, s["jump"])
+        late.start()
+    late.join()
+    assert s["shown"] == 1 and s["focused"] == [1, ("window", 10)], "it is there after the jump, not before it"
+
+
+def test_a_screen_that_did_not_change_is_left_alone(monkeypatch):
+    s = _screen(monkeypatch)
+    with desktops.view_kept("Browser", idle=lambda: 3600.0, wait=0.05, step=0.01):
+        pass
+    assert s["focused"] == []
+
+
+def test_a_desktop_the_person_chose_meanwhile_stays(monkeypatch):
+    for idle in (lambda: 0.0, lambda: None):
+        s = _screen(monkeypatch, front_app="Notes")
+        with desktops.view_kept("Browser", idle=idle, step=0.01):
+            s["jump"]()
+        assert s["shown"] == 2 and s["focused"] == [], "they typed or it cannot be read, and no window of the browser is in front"
+
+
+def test_the_browser_in_front_is_taken_back_also_while_the_person_types(monkeypatch):
+    s = _screen(monkeypatch)
+    with desktops.view_kept("Browser", idle=lambda: 0.0, step=0.01):
+        s["jump"]()
+    assert s["shown"] == 1
+
+
+def test_a_failure_in_the_block_goes_on_and_the_screen_still_returns(monkeypatch):
+    s = _screen(monkeypatch)
+    with pytest.raises(KeyError), desktops.view_kept("Browser", idle=lambda: 3600.0, step=0.01):
+        s["jump"]()
+        raise KeyError("x")
+    assert s["shown"] == 1
+
+
+def test_without_yabai_nothing_is_raised(monkeypatch):
+    def silent(*_a, **_k):
+        raise RuntimeError("no yabai")
+    monkeypatch.setattr(desktops, "query", silent)
+    with desktops.view_kept("Browser", idle=lambda: 3600.0):
+        done = True
+    assert done
+
+
+def test_half_an_answer_of_yabai_is_unknown_and_moves_nothing(monkeypatch):
+    s = _screen(monkeypatch)
+    monkeypatch.setattr(desktops, "query", lambda what, **_k: [{"index": 1, "has-focus": True, "is-visible": True}])
+    with desktops.view_kept("Browser", idle=lambda: 3600.0):
+        s["jump"]()
+    assert s["focused"] == []
+
+
+def test_a_long_block_leaves_a_person_who_went_to_the_browser_themselves(monkeypatch):
+    for idle in (lambda: 0.0, lambda: None):
+        s = _screen(monkeypatch)
+        with desktops.view_kept("Browser", idle=idle, step=0.01, only_untouched=True):
+            s["jump"]()
+        assert s["shown"] == 2 and s["focused"] == []
+    s = _screen(monkeypatch)
+    with desktops.view_kept("Browser", idle=lambda: 3600.0, step=0.01, only_untouched=True):
+        s["jump"]()
+    assert s["shown"] == 1

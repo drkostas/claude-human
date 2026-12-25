@@ -13,7 +13,13 @@ from pathlib import Path
 
 import pytest
 
-from claude_human import births, brave
+from claude_human import births, brave, desktops
+
+
+@pytest.fixture(autouse=True)
+def _the_screen_is_not_asked(monkeypatch):
+    """What is shown is test_desktops' subject. Here yabai is a stand-in that counts what it is told."""
+    monkeypatch.setattr(desktops, "view_kept", lambda *a, **k: contextlib.nullcontext())
 
 REAL_START = births.browser_started       # before the fixture puts a stand-in there
 HERE = Path(__file__).resolve().parents[1] / "src"
@@ -62,7 +68,6 @@ def test_a_window_goes_to_its_desktop_when_it_opens(monkeypatch):
 
 
 def test_a_move_that_raises_still_gives_the_window(monkeypatch):
-    from claude_human import desktops
     monkeypatch.setattr(desktops, "move_window", lambda *a, **k: 1 / 0)
     assert _open(desktop="D-1") == ("200", 41) and _record()["placed"] == "unknown"
 
@@ -267,7 +272,6 @@ def test_when_the_browser_started_is_read_from_its_process(monkeypatch):
 
 
 def test_yabai_is_told_where_the_window_goes_before_it_is_made(monkeypatch):
-    from claude_human import desktops
     said = []
 
     def yabai(args, **k):
@@ -307,7 +311,6 @@ def test_yabai_is_told_where_the_window_goes_before_it_is_made(monkeypatch):
 
 def _two_at_once(monkeypatch, *, ours, corner=(10.0, 10.0), front="D-0", told=None):
     """The person opens window 42 in the moment the script opens 41. `ours` is the desktop yabai put the script's on."""
-    from claude_human import desktops
     moved, yours = [], 7 if ours != 7 else 1
     monkeypatch.setattr(desktops, "expect", lambda *a, **k: "x" if told is None else told.append(a) or "x")
     monkeypatch.setattr(desktops, "unexpect", lambda *a, **k: None)
@@ -334,7 +337,6 @@ def test_a_window_the_person_opens_in_that_moment_stays_where_they_are(monkeypat
 
 def test_two_scripts_at_once_never_move_each_others_window(monkeypatch):
     # each thread is a script with a window of its own; `meet` holds both between their first listing and their window
-    from claude_human import desktops
     ids, places, rules, moved, meet = {"100"}, {}, [], [], threading.Barrier(2)
     monkeypatch.setattr(desktops, "expect", lambda *a, **k: rules.append(7) or "x")
     monkeypatch.setattr(desktops, "unexpect", lambda *a, **k: None)
@@ -446,3 +448,26 @@ def test_a_run_that_starts_between_the_look_and_the_close_is_seen(monkeypatch):
     births.born("1", brave.APP, lasts="over")
     got = births.close_left(used=lambda w: births.change(w, lasts="kept") and None)
     assert got[0]["stays"] == "another run works in it now" and b.open == {"1"}
+
+
+def test_a_word_that_births_does_not_know_is_refused_before_a_window_is_made():
+    made = []
+    with pytest.raises(ValueError, match="lasts is one of"):
+        brave.new_window(ids=lambda: set(), yids=lambda: None, make=lambda: made.append(1), lasts="script")
+    assert made == []
+
+
+def test_the_view_is_kept_for_a_window_of_another_desktop_only(monkeypatch):
+    kept = []
+
+    @contextlib.contextmanager
+    def view_kept(app, **_k):
+        kept.append(app)
+        yield
+    monkeypatch.setattr(desktops, "view_kept", view_kept)
+    monkeypatch.setattr(desktops, "expect", lambda *a, **k: None)
+    ids = {"1"}
+    brave.new_window(ids=lambda: set(ids), yids=lambda: None, make=lambda: ids.add("2") or "2", step=0.01)
+    assert kept == []
+    brave.new_window(ids=lambda: set(ids), yids=lambda: None, make=lambda: ids.add("3") or "3", step=0.01, desktop="D-1")
+    assert kept == [brave.APP, brave.APP], "once around the making and once around the whole call"

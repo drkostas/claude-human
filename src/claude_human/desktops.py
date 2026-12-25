@@ -13,10 +13,12 @@ during a space animation).
 - Nothing works while the console is locked: `query --windows` still lists (stale), but every command
   answers "could not locate the window to act on!". A locked screen also truncates a query's output
   ("[" and nothing after), which raises here as unreadable rather than reading as an empty machine.
-- `focus` is the one function that moves the user's screen. Give it exactly one caller.
+- `focus` is the one function that moves the user's screen. Give it exactly one caller. `view_kept` only
+  takes the screen back to where the person had it.
 """
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import json
 import os
@@ -202,6 +204,77 @@ def focus(index: int, *, yabai: str = YABAI, env: Mapping[str, str] | None = Non
         if "already focused" not in str(e):
             raise
     return any(s["visible"] and s["index"] == index for s in spaces(yabai=yabai, env=env))
+
+
+#: how long `view_kept` waits for the jump, which comes up to a second after the window
+JUMP_S = 1.0
+
+
+def _view(*, yabai: str = YABAI, env: Mapping[str, str] | None = None) -> tuple[list[str], tuple | None] | None:
+    """What the person looks at: (the desktops shown, the one with the focus last; (id, app) of the window in front or
+    None). None when yabai did not answer."""
+    try:
+        places = query("--spaces", yabai=yabai, env=env)
+        front = next((w for w in query("--windows", yabai=yabai, env=env) if w.get("has-focus")), None)
+        shown = [s["uuid"] for s in sorted(places, key=lambda s: bool(s.get("has-focus"))) if s.get("is-visible")]
+        return shown, (front["id"], front.get("app")) if front else None
+    except Exception:  # noqa: BLE001 - not answering, or half an answer, is unknown
+        return None
+
+
+def _person_idle() -> float | None:
+    from . import keep_active   # noqa: PLC0415
+    return keep_active.person_idle(keep_active.idle_seconds(), keep_active.DEFAULT_STATE)
+
+
+@contextlib.contextmanager
+def view_kept(app: str, *, idle=_person_idle, wait: float = JUMP_S, step: float = 0.2, only_untouched: bool = False,
+              yabai: str = YABAI, env: Mapping[str, str] | None = None):
+    """Work on windows of `app` that stand on other desktops, and leave the person the desktop they look at.
+
+    macOS shows another desktop by itself when an app comes to the front whose windows are elsewhere (a browser that made
+    a window for another desktop does this, up to a second later), and when a hidden window is shown again (a page that
+    asks for the keyboard does this). This remembers what is shown, and after the block shows it again, with the
+    window that was in front.
+
+    A person who changed the desktop during the block keeps theirs: when they used the keyboard or the mouse meanwhile, or
+    when that cannot be read, the screen is only taken back from a window of `app`. In a block of more than a second or
+    two they may have gone to a window of `app` themselves, so say `only_untouched` there, and any input leaves the
+    screen alone. Nothing is raised when yabai is missing or silent; the screen then stays as it is."""
+    before, since = _view(yabai=yabai, env=env), time.monotonic()
+    try:
+        yield
+    finally:
+        if before is not None:
+            with contextlib.suppress(Exception):
+                _take_back(before, None if only_untouched else app, since, idle, wait, step, yabai, env)
+
+
+def _take_back(before, app, since, idle, wait, step, yabai, env) -> None:
+    shown, front = before
+    until = time.monotonic() + wait
+    while True:
+        now = _view(yabai=yabai, env=env)
+        if now is None:
+            return
+        gone = [u for u in shown if u not in now[0]]
+        if gone or time.monotonic() >= until:
+            break
+        time.sleep(step)
+    if not gone:
+        return
+    away = idle()
+    untouched = away is not None and away >= time.monotonic() - since
+    if not untouched and (app is None or now[1] is None or now[1][1] != app):
+        return
+    index = {s["uuid"]: s["index"] for s in spaces(yabai=yabai, env=env)}
+    for uuid in gone:
+        if uuid in index:
+            focus(index[uuid], yabai=yabai, env=env)
+    if front is not None:
+        now = _view(yabai=yabai, env=env)
+        if now is not None and now[1] != front:
+            focus_window(front[0], yabai=yabai, env=env)
 
 
 # ----------------------------------------------------------------------------- one window
