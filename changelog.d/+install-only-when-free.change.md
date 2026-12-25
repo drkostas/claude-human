@@ -1,0 +1,1 @@
+`claude-human android install --only-when-free` installs nothing while somebody may be using the phone. It asks once the file is whole on the phone and right before the install starts, keeps the file for the next run, and exits 3. Before, a caller could only ask before the pieces were sent, and a person who picked the phone up in the meantime lost what they were doing.

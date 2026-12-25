@@ -355,6 +355,12 @@ dialog holds the install says so (`waiting_for` with `--json`), and the next run
 running, waits for it and starts no second one. With `--package`, a phone that already runs the file is a
 success with nothing sent.
 
+Replacing an app closes it, so an install can take away what a person is doing. With `--only-when-free` the
+phone is asked whether somebody may be using it once the file is whole there, right before the install starts,
+because a person can pick the phone up while the pieces are sent. A phone in use installs nothing, keeps the file
+for the next run, and the command exits 3, as `android is-free` does (`outcome` is `waiting` with `--json`, and
+`in_use` says why).
+
 ## New photos on a phone
 
 ```bash

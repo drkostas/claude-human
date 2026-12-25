@@ -39,14 +39,16 @@ class Phone:
     and leaves the device offline until a disconnect and a connect, as a push over a link that cannot stay up long enough
     does. `bps` makes every push take len / bps seconds on the clock `tick` moves, and `bad_merge` makes the phone join the
     parts of a piece into something else. `answer` is what pm install writes once it has been polled `slow` times.
-    Every call is kept."""
+    `held` is the push after which the phone says that its screen is on and unlocked (0 from the start), and `mute` makes it
+    say nothing about its use. Every call is kept."""
 
     def __init__(self, *, drop=(), whole_eof=(), unread=(), answer="Success", slow=1, installed=None, corrupt=False,
-                 focus=HOME, max_push=None, bps=None, bad_merge=False):
+                 focus=HOME, max_push=None, bps=None, bad_merge=False, held=None, mute=False):
         self.files: dict[str, bytes] = {}
         self.dirs: dict[str, int] = {}
         self.drop, self.answer, self.slow, self.installed, self.corrupt = set(drop), answer, slow, installed, corrupt
         self.whole_eof, self.unread, self.silent = set(whole_eof), set(unread), set()
+        self.held, self.mute, self.asked = held, mute, []
         self.offline, self.pushes, self.polls, self.calls, self.focus = False, 0, 0, [], focus
         self.starts, self.reading = 0, {}             # pm installs started; {app.apk path: pid} while one runs
         self.max_push, self.bps, self.bad_merge, self.tick, self.pushed = max_push, bps, bad_merge, None, []
@@ -158,6 +160,12 @@ class Phone:
         if m:
             pid = self.reading.get(m.group(1))
             return 0, f"running {pid}\n" if pid else ""
+        if cmd == android.IN_USE:
+            self.asked.append((self.pushes, any(p.endswith("/app.apk") for p in self.files)))
+            on = self.held is not None and self.pushes >= self.held
+            return (1, "") if self.mute else (0, f"  mWakefulness={'Awake' if on else 'Dozing'}\nmKeyguardOccluded=false\n"
+                                                 f"isKeyguardShowing={'false' if on else 'true'}\n    mCallState=0\n"
+                                                 "- Actual mode = MODE_NORMAL\n")
         if cmd == "dumpsys window | grep -E 'mFocusedApp|mCurrentFocus'":
             return 0, self.focus
         m = re.match(r"^cat (\S+)/install\.out 2>/dev/null$", cmd)
@@ -551,3 +559,35 @@ def test_a_phone_that_already_runs_this_file_gets_nothing_sent(apk):
     out, _said = run_install(phone, apk, package=PKG)
     assert out["outcome"] == "success" and "already runs this file" in out["why"], out
     assert phone.pushes == 0 and phone.starts == 0
+
+
+def test_a_phone_picked_up_while_the_pieces_are_sent_installs_nothing_and_keeps_the_file(apk):
+    phone = Phone(held=2)                             # free at the first piece, in somebody's hand from the second one on
+    out, _said = run_install(phone, apk, only_when_free=True)
+    assert out["outcome"] == "waiting" and out["in_use"] == "the screen is on and unlocked", out
+    assert "nothing was installed" in out["why"] and phone.starts == 0 and phone.installed is None, out
+    assert phone.asked == [(3, True)], "it asks once, after the last piece and with the whole file there"
+    phone.held = None                                 # the phone is put down again
+    again, _said = run_install(phone, apk, only_when_free=True, package=PKG)
+    assert again["outcome"] == "success" and (again["sent"], again["reused"]) == (0, 3) and phone.starts == 1, again
+
+
+def test_a_free_phone_installs_and_one_that_says_nothing_does_not(apk):
+    free = Phone()
+    assert run_install(free, apk, only_when_free=True)[0]["outcome"] == "success" and len(free.asked) == 1
+    silent, _said = run_install(Phone(mute=True), apk, only_when_free=True)
+    assert silent["outcome"] == "waiting" and silent["in_use"] == "the phone does not answer over adb", silent
+
+
+def test_without_the_option_nobody_is_asked(apk):
+    phone = Phone(held=0)
+    out, _said = run_install(phone, apk)
+    assert out["outcome"] == "success" and out["in_use"] is None and phone.asked == [], out
+
+
+def test_the_cli_exits_3_for_a_phone_in_use(apk, capsys, monkeypatch):
+    monkeypatch.setattr(android_install, "_runner", lambda adb, env: Phone(held=0))
+    monkeypatch.setattr(android_install.time, "sleep", lambda s: None)
+    assert android.main(["install", "--serial", SERIAL, apk, "--only-when-free"]) == 3
+    assert "NOT INSTALLED: the screen is on and unlocked, so nothing was installed" in capsys.readouterr().out
+    assert android.main(["install", "--serial", SERIAL, apk]) == 0
