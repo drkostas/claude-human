@@ -140,10 +140,16 @@ THUMB_SIDE = 900
 THUMB_KEEP_BYTES = 150 * 1024
 
 
+def _keep_bytes(side: int) -> int:
+    """How large a file may be and still be shown as it is at `side`: THUMB_KEEP_BYTES for a card and above, and less
+    for a smaller copy, by its area, because thirty small pictures beside each other are fetched together."""
+    return min(THUMB_KEEP_BYTES, int(THUMB_KEEP_BYTES * (side / THUMB_SIDE) ** 2))
+
+
 def thumb(pid: str, side: int = THUMB_SIDE, *, into: str | os.PathLike | None = None) -> Path | None:
     """A small copy of a stored picture for showing it at card size, or the picture itself.
 
-    Returns the stored file when it is already small (at most THUMB_KEEP_BYTES) or when this
+    Returns the stored file when it is already small for that size (_keep_bytes) or when this
     computer cannot resize (no ``sips``), and otherwise a JPEG whose longer side is ``side``,
     made once and kept in a ``thumbs`` folder beside the pictures, named by id and side. A phone
     over a slow link then fetches tens of kilobytes where the picture itself is megabytes. None
@@ -155,7 +161,7 @@ def thumb(pid: str, side: int = THUMB_SIDE, *, into: str | os.PathLike | None = 
         return None
     side = max(100, min(int(side), MAX_SIDE))
     sips = _sips()
-    if sips is None or src.stat().st_size <= THUMB_KEEP_BYTES:
+    if sips is None or src.stat().st_size <= _keep_bytes(side):
         return src
     w, h = _size(src, sips)
     if w and h and max(w, h) <= side and src.suffix == ".jpg":
@@ -167,7 +173,7 @@ def thumb(pid: str, side: int = THUMB_SIDE, *, into: str | os.PathLike | None = 
     out_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     tmp = out_dir / f".{pid}-{side}.{os.getpid()}.jpg"
     try:
-        r = subprocess.run([sips, "-Z", str(side), "-s", "format", "jpeg", "-s", "formatOptions", "78",
+        r = subprocess.run([sips, "-Z", str(min(side, max(w, h)) if w and h else side), "-s", "format", "jpeg", "-s", "formatOptions", "78",
                             str(src), "--out", str(tmp)], capture_output=True, text=True, timeout=60)
     except (OSError, subprocess.TimeoutExpired):
         return src
