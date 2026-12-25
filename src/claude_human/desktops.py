@@ -152,6 +152,9 @@ def _name(uuid: str, label: str, *, yabai: str, env: Mapping[str, str] | None) -
             return None
         if before[uuid]["label"] == label:
             return before[uuid]["index"]
+        if not label:                              # a label is taken off by itself, which needs no number
+            _space(before[uuid]["label"], "--label", "", yabai=yabai, env=env)
+            return before[uuid]["index"]
         said = None
         try:
             _space(str(before[uuid]["index"]), "--label", label, yabai=yabai, env=env)
@@ -195,7 +198,7 @@ def create(label: str, *, yabai: str = YABAI, env: Mapping[str, str] | None = No
 def relabel(uuid: str, label: str, *, yabai: str = YABAI, env: Mapping[str, str] | None = None) -> bool:
     """Put `label` back on the desktop macOS knows as `uuid`. False when no such desktop exists any
     more — the one case where "the desktop is gone" is true rather than assumed. Raises when the label
-    did not end on that desktop."""
+    did not end on that desktop. An empty label takes off the one it has."""
     with _turn():
         return _name(uuid, label, yabai=yabai, env=env) is not None
 

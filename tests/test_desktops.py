@@ -112,6 +112,13 @@ def test_a_label_ends_on_the_desktop_it_was_meant_for_when_the_numbers_change(fa
     assert {s["uuid"]: s["label"] for s in fake.spaces} == {"U0": "", "U1": "one", "U2": "mine"}
 
 
+def test_an_empty_label_takes_off_the_one_of_that_desktop_and_no_other(fake):
+    fake.spaces.append({"uuid": "U3", "index": 3, "label": "work", "is-visible": False})
+    fake.renumber = [_a_desktop_comes_first]
+    assert desktops.relabel("U3", "") is True and desktops.relabel("U2", "") is True
+    assert {s["uuid"]: s["label"] for s in fake.spaces} == {"U0": "", "U1": "one", "U2": "", "U3": ""}
+
+
 def test_a_new_desktop_is_named_although_the_numbers_change(fake):
     fake.renumber = [_a_desktop_comes_first]
     assert desktops.create("work") == {"index": 4, "uuid": "U3"}
