@@ -38,6 +38,11 @@ Two fingers (a pinch) are `android pinch`, in android_touch, behind the same che
 app's field is `android type`, and waiting until the person has put the phone down is
 `android wait-free`, both in android_type. Reading a page in the phone's Chromium browser is
 `android browser`, in android_browser.
+
+A program that is about to open something on the phone, or replace an app there, asks first whether a
+person is using it (`in_use`). It only reads, and a phone that does not answer counts as in use:
+
+    claude-human android is-free --serial HOST:PORT [--json] && ...   # exit 0 only when free, 3 in use
 """
 from __future__ import annotations
 
@@ -484,6 +489,45 @@ def checked_read(serial: str, package: str, *, start: bool = True, link: str | N
     return report
 
 
+#: everything in_use_why reads, in one shell call: the wakefulness, the lock screen, and the two signs of a call.
+#: The shell gives only the last grep's exit code, so in_use_why itself looks for a line from each part.
+IN_USE = ("dumpsys power | grep -m1 'mWakefulness='; "
+          "dumpsys window | grep -oE 'isKeyguardShowing=[a-z]+|mKeyguardOccluded=[a-z]+'; " + TELEPHONY + "; " + AUDIO)
+
+
+def in_use_why(text: str) -> str | None:
+    """Pure. Why a person may be using the phone now, from IN_USE's lines, or None when nobody is.
+
+    A call counts with the screen off too, since the phone is then at somebody's ear. An app shown over the
+    lock screen (the camera, a map) counts as well: the lock is still there, and a person looks at the app.
+    What the phone did not say is taken for use, so a caller that asks before it opens something waits."""
+    call = in_call(text, text)
+    if call:
+        return call
+    wake = re.search(r"mWakefulness=([A-Za-z]+)", text)
+    if wake is None:
+        return "the phone did not say whether its screen is on"
+    if "mCallState=" not in text or not re.search(r"(?:Actual mode = |mMode=)MODE_", text):
+        return "the phone did not say whether a call is in progress"
+    if wake.group(1) != "Awake":
+        return None
+    lock = re.search(r"isKeyguardShowing=(true|false)", text)
+    if lock is None:
+        return "the screen is on, and the phone did not say whether it is locked"
+    if lock.group(1) == "false":
+        return "the screen is on and unlocked"
+    if "mKeyguardOccluded=true" in text:
+        return "the screen is on, with an app shown over the lock screen"
+    return None
+
+
+def in_use(serial: str, *, adb: str = ADB, env: Mapping[str, str] | None = None, run: Runner | None = None) -> str | None:
+    """Why a person may be using the phone now, or None when nobody is. It reads the phone once, touches and wakes
+    nothing, and a phone that does not answer counts as in use."""
+    text = _read(serial, run or _runner(adb, env), IN_USE)
+    return "the phone does not answer over adb" if text is None else in_use_why(text)
+
+
 def main(argv: list[str]) -> int:
     import argparse   # noqa: PLC0415
     if argv[:1] == ["files"]:
@@ -561,6 +605,12 @@ def main(argv: list[str]) -> int:
     y.add_argument("--settle", type=float, default=0.5, help="seconds between typing and reading the field back")
     y.add_argument("--json", action="store_true", help="print the whole report as JSON")
     y.add_argument("--adb", default=ADB)
+    # exit 0 means free and nothing else does, so a caller that reads a crash (1) or a usage error (2) waits
+    u = sub.add_parser("is-free", help="say whether nobody is using the phone now, touching nothing; "
+                                       "exit 0 free, 3 in use or no answer")
+    u.add_argument("--serial", required=True, help="the device, as adb names it (HOST:PORT or a serial)")
+    u.add_argument("--json", action="store_true", help="print the answer as JSON")
+    u.add_argument("--adb", default=ADB)
     w = sub.add_parser("wait-free", help="wait until the phone is awake, unlocked and untouched for a while; "
                                          "exit 0 then, or 1 at the deadline")
     w.add_argument("--serial", required=True, help="the device, as adb names it (HOST:PORT or a serial)")
@@ -570,6 +620,11 @@ def main(argv: list[str]) -> int:
     w.add_argument("--json", action="store_true", help="print the report as JSON")
     w.add_argument("--adb", default=ADB)
     a = p.parse_args(argv)
+    if a.cmd == "is-free":
+        why = in_use(a.serial, adb=a.adb)
+        print(json.dumps({"in_use": why is not None, "why": why}) if a.json
+              else (f"IN USE: {why}" if why else "FREE: nobody is using the phone"))
+        return 3 if why else 0
     if a.cmd in ("type", "wait-free"):
         from claude_human import android_type   # noqa: PLC0415
         if a.cmd == "wait-free":
