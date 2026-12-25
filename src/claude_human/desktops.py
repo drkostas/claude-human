@@ -229,7 +229,7 @@ def _person_idle() -> float | None:
 
 @contextlib.contextmanager
 def view_kept(app: str, *, idle=_person_idle, wait: float = JUMP_S, step: float = 0.2, only_untouched: bool = False,
-              yabai: str = YABAI, env: Mapping[str, str] | None = None):
+              leave=None, yabai: str = YABAI, env: Mapping[str, str] | None = None):
     """Work on windows of `app` that stand on other desktops, and leave the person the desktop they look at.
 
     macOS shows another desktop by itself when an app comes to the front whose windows are elsewhere (a browser that made
@@ -240,17 +240,20 @@ def view_kept(app: str, *, idle=_person_idle, wait: float = JUMP_S, step: float 
     A person who changed the desktop during the block keeps theirs: when they used the keyboard or the mouse meanwhile, or
     when that cannot be read, the screen is only taken back from a window of `app`. In a block of more than a second or
     two they may have gone to a window of `app` themselves, so say `only_untouched` there, and any input leaves the
-    screen alone. Nothing is raised when yabai is missing or silent; the screen then stays as it is."""
-    before, since = _view(yabai=yabai, env=env), time.monotonic()
+    screen alone. `leave` is asked after the block, and True leaves it too: it is for a caller who knows that
+    the screen was moved on purpose meanwhile, without a key, such as for a person who looks from a phone. Nothing is raised when yabai is missing or silent; the screen then stays as
+    it is."""
+    since = time.monotonic()        # before the look, which takes a while: a key pressed during it is the person's too
+    before = _view(yabai=yabai, env=env)
     try:
         yield
     finally:
         if before is not None:
             with contextlib.suppress(Exception):
-                _take_back(before, None if only_untouched else app, since, idle, wait, step, yabai, env)
+                _take_back(before, None if only_untouched else app, since, idle, wait, step, leave, yabai, env)
 
 
-def _take_back(before, app, since, idle, wait, step, yabai, env) -> None:
+def _take_back(before, app, since, idle, wait, step, leave, yabai, env) -> None:
     shown, front = before
     until = time.monotonic() + wait
     while True:
@@ -261,7 +264,7 @@ def _take_back(before, app, since, idle, wait, step, yabai, env) -> None:
         if gone or time.monotonic() >= until:
             break
         time.sleep(step)
-    if not gone:
+    if not gone or (leave is not None and leave()):
         return
     away = idle()
     untouched = away is not None and away >= time.monotonic() - since

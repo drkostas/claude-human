@@ -323,3 +323,31 @@ def test_a_long_block_leaves_a_person_who_went_to_the_browser_themselves(monkeyp
     with desktops.view_kept("Browser", idle=lambda: 3600.0, step=0.01, only_untouched=True):
         s["jump"]()
     assert s["shown"] == 1
+
+
+def test_a_key_pressed_during_the_first_look_is_the_persons(monkeypatch):
+    # the look at the screen takes a second here, and the person changes the desktop in the middle of it
+    s, now = _screen(monkeypatch, front_app="Notes"), [100.0]
+    monkeypatch.setattr(desktops.time, "monotonic", lambda: now[0])
+    ask = desktops.query
+
+    def slow(what, **k):
+        now[0] += 0.5
+        return ask(what, **k)
+    monkeypatch.setattr(desktops, "query", slow)
+    key_at = 100.7
+    with desktops.view_kept("Browser", idle=lambda: now[0] - key_at, step=0.01):
+        s["jump"]()
+    assert s["shown"] == 2 and s["focused"] == []
+
+
+def test_a_screen_that_was_moved_on_purpose_is_left(monkeypatch):
+    for moved, ends_on in ((True, 2), (False, 1)):
+        s = _screen(monkeypatch)
+        with desktops.view_kept("Browser", idle=lambda: 3600.0, step=0.01, leave=lambda moved=moved: moved):
+            s["jump"]()
+        assert s["shown"] == ends_on
+    s = _screen(monkeypatch)
+    with desktops.view_kept("Browser", idle=lambda: 3600.0, wait=0.02, step=0.01, leave=lambda: 1 / 0):
+        pass
+    assert s["shown"] == 1, "nobody is asked when nothing moved"
