@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
 
 from claude_human import android
 
@@ -401,7 +404,12 @@ def test_a_locked_or_dark_phone_is_free():
 
 def test_what_the_phone_did_not_say_counts_as_in_use():
     assert "whether its screen is on" in android.in_use_why("isKeyguardShowing=true\n")
-    assert "whether it is locked" in android.in_use_why("mWakefulness=Awake\n")
+    unlocked = phone_lines().replace("isKeyguardShowing=false\n", "")
+    assert "whether it is locked" in android.in_use_why(unlocked)
+    whole = phone_lines(wake="Dozing", keyguard="true")
+    for part in ("mCallState", "Actual mode"):
+        silent = "".join(line for line in whole.splitlines(True) if part not in line)
+        assert "whether a call is in progress" in android.in_use_why(silent), part
     assert android.in_use("dev", run=lambda argv: (1, "error: device offline")) == "the phone does not answer over adb"
     assert android.in_use("dev", run=lambda argv: (0, "\n")) == "the phone does not answer over adb"
 
@@ -418,10 +426,29 @@ def test_in_use_reads_once_and_touches_nothing():
     assert not any(word in android.IN_USE for word in ("input ", "am start", "uiautomator", "svc "))
 
 
-def test_the_in_use_command_says_it_and_exits_by_it(monkeypatch, capsys):
+def test_the_is_free_command_says_it_and_exits_by_it(monkeypatch, capsys):
     monkeypatch.setattr(android, "_runner", lambda adb, env: lambda argv: (0, phone_lines()))
-    assert android.main(["in-use", "--serial", "dev"]) == 0
+    assert android.main(["is-free", "--serial", "dev"]) == 3
     assert capsys.readouterr().out == "IN USE: the screen is on and unlocked\n"
     monkeypatch.setattr(android, "_runner", lambda adb, env: lambda argv: (0, phone_lines(wake="Dozing")))
-    assert android.main(["in-use", "--serial", "dev", "--json"]) == 1
+    assert android.main(["is-free", "--serial", "dev", "--json"]) == 0
     assert json.loads(capsys.readouterr().out) == {"in_use": False, "why": None}
+
+
+def test_a_command_that_fails_never_reads_as_free(tmp_path):
+    """Started as a program would start it: with a broken import, with an argument missing, and with no adb."""
+    ask = [sys.executable, "-c", "import sys; from claude_human import android; sys.exit(android.main(sys.argv[1:]))",
+           "is-free"]
+    src = os.path.dirname(os.path.dirname(android.__file__))
+
+    def code(argv, *folders):
+        env = {**os.environ, "PYTHONPATH": os.pathsep.join([*folders, src])}
+        return subprocess.run([*ask, *argv], env=env, capture_output=True, text=True, timeout=60)
+
+    broken = tmp_path / "claude_human"
+    broken.mkdir()
+    (broken / "__init__.py").write_text("raise ImportError('no such part')\n")
+    crashed = code(["--serial", "dev"], str(tmp_path))
+    assert crashed.returncode == 1 and "no such part" in crashed.stderr
+    assert code([]).returncode == 2
+    assert code(["--serial", "dev", "--adb", str(tmp_path / "none")]).returncode not in (0, 2)
