@@ -458,16 +458,17 @@ def test_a_word_that_births_does_not_know_is_refused_before_a_window_is_made():
 
 
 def test_the_view_is_kept_for_a_window_of_another_desktop_only(monkeypatch):
-    kept = []
+    kept, asked, leave = [], [], lambda: False
 
     @contextlib.contextmanager
-    def view_kept(app, **_k):
+    def view_kept(app, **k):
         kept.append(app)
+        asked.append(k["leave"])
         yield
     monkeypatch.setattr(desktops, "view_kept", view_kept)
     monkeypatch.setattr(desktops, "expect", lambda *a, **k: None)
     ids = {"1"}
     brave.new_window(ids=lambda: set(ids), yids=lambda: None, make=lambda: ids.add("2") or "2", step=0.01)
     assert kept == []
-    brave.new_window(ids=lambda: set(ids), yids=lambda: None, make=lambda: ids.add("3") or "3", step=0.01, desktop="D-1")
-    assert kept == [brave.APP, brave.APP], "once around the making and once around the whole call"
+    brave.new_window(ids=lambda: set(ids), yids=lambda: None, make=lambda: ids.add("3") or "3", step=0.01, desktop="D-1", leave=leave)
+    assert asked == [leave, leave] and kept == [brave.APP, brave.APP], "once around the making and once around the whole call"

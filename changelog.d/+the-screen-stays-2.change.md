@@ -1,0 +1,1 @@
+`desktops.view_kept` counts a key pressed while it takes its first look at the screen as the person's, and it takes `leave`, a question asked after the block. True leaves the screen where it is, for a caller who knows that it was moved on purpose without a key. `brave.new_window(leave=...)` passes it on.
