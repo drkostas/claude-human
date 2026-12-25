@@ -25,6 +25,7 @@ window. Chromium browsers that AppleScript can drive work (Brave is the default;
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
@@ -307,7 +308,7 @@ def new_window(app: str = APP, *, ids=None, yids=None, make=None, wait: float = 
     Say `lasts="process"` for a window that is of no use once this process has ended, so that it is closed also when
     the process is killed. `desktop` is the uuid of the desktop the window belongs on. yabai is told before
     the window is made (`desktops.expect`), so it does not show on the desktop in front, and the window is moved if it
-    came up elsewhere. Left out, CLAUDE_HUMAN_OPENER and CLAUDE_HUMAN_DESKTOP say it.
+    came up elsewhere. The desktop in front stays in front (`desktops.view_kept`). Left out, CLAUDE_HUMAN_OPENER and CLAUDE_HUMAN_DESKTOP say it.
 
     Two new yabai windows at once are not told apart, so no yabai id is guessed. With `profile` the window
     is that profile's (see `_open_in_profile`); without it the browser picks, which is the profile used
@@ -321,8 +322,15 @@ def new_window(app: str = APP, *, ids=None, yids=None, make=None, wait: float = 
     close = close or (lambda w: close_window(w, app, env=env))
     opener = opener or births.opener()
     desktop = desktop or os.environ.get("CLAUDE_HUMAN_DESKTOP") or None
+    if lasts not in births.LASTS:                    # said before a window is made, or it would be left open
+        raise ValueError(f"lasts is one of {births.LASTS}, not {lasts!r}")
+    from . import desktops   # noqa: PLC0415
     wait_s = 30.0 if _deadline is None else max(0.0, min(30.0, _deadline - time.monotonic()))
-    with births.one_at_a_time(wait_s) as alone:
+    # the jump is taken back right after the window is made (`_make_window`), and a late one here, once all is done
+    # in these seconds the person may have gone to a window of the browser, so any input of theirs decides
+    kept = (desktops.view_kept(app, wait=desktops.JUMP_S if profile else 0, only_untouched=True, env=env)
+            if desktop else contextlib.nullcontext())
+    with births.one_at_a_time(wait_s) as alone, kept:
         return _make_window(app, ids, yids, make, wait, step, env, profile, name, named, set_name, blank, close,
                             opener, lasts, desktop, place, alone)
 
@@ -344,7 +352,8 @@ def _make_window(app, ids, yids, make, wait, step, env, profile, name, named, se
     from . import desktops   # noqa: PLC0415
     expected = desktops.expect(app, desktop, env=env) if desktop and alone else None
     try:
-        made = make()
+        with desktops.view_kept(app, env=env) if desktop else contextlib.nullcontext():
+            made = make()
     finally:
         if not profile:                              # a window of a profile comes up a while after the call
             desktops.unexpect(expected, env=env)
