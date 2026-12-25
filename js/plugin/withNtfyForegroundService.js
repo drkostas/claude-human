@@ -58,6 +58,12 @@
  *   clearTag          a message carrying this tag and a key tag removes the notification of that
  *                     key and shows nothing, for a sender to take back a notice that no longer
  *                     needs the person (default "": no message removes one)
+ *   stayTag           a message carrying this tag and a key tag is one line that changes in its place: a
+ *                     tap opens its link and leaves it in the tray, "clear all" leaves it too, and once the
+ *                     person swipes it away no later message with that key is shown (default "": every
+ *                     notification goes at a tap)
+ *   stayStopLabel     the label of a button on such a line that removes it as a swipe does, without
+ *                     opening the app (default "": no button)
  *   logTag            Android log tag (default "NtfyService")
  *
  * The start report is a POST of {"uptime_s": <seconds the phone has run, counting sleep>, "why":
@@ -66,6 +72,10 @@
  * open. The receiver works out the moment the phone started from its own clock, so a phone whose clock
  * is wrong still reads right, and a changed moment means the phone restarted. A report that fails is
  * logged and dropped. With no URL, nothing is sent.
+ *
+ * With a stayTag, the report also carries "dismissed": the keys the person swiped away, oldest first, at
+ * most the last 20. A swipe sends a report at once ("why": "dismissed"), and every later one repeats the
+ * list, so a sender that missed one still learns of it and can stop sending.
  *
  * The Android prebuild fails when the URL is missing or points at the build machine itself (localhost,
  * 127.0.0.1, ::1): a phone given that address connects to itself and never receives anything.
@@ -195,6 +205,8 @@ function resolveOptions(config, options = {}, env = process.env) {
     subTextTagPrefix: options.subTextTagPrefix || "",
     keyTagPrefix: options.keyTagPrefix || "",
     clearTag: options.clearTag || "",
+    stayTag: options.stayTag || "",
+    stayStopLabel: options.stayStopLabel || "",
     logTag: options.logTag || "NtfyService",
   };
   const fields = ["buildConfigField", "tokenBuildConfigField", "startReportUrlBuildConfigField",
@@ -223,6 +235,10 @@ function resolveOptions(config, options = {}, env = process.env) {
   if (new Set(channels.map((k) => o[k])).size !== channels.length) {
     throw new Error(`expo-ntfy: the four channel ids must differ (got ${channels.map((k) => o[k]).join(", ")})`);
   }
+  // the swipe is remembered by the notification's key, so without keys it could not be kept
+  if (o.stayTag && !o.keyTagPrefix) throw new Error("expo-ntfy: stayTag needs keyTagPrefix");
+  if (o.stayStopLabel && !o.stayTag) throw new Error("expo-ntfy: stayStopLabel needs stayTag");
+  if (o.stayTag && o.stayTag === o.clearTag) throw new Error("expo-ntfy: stayTag and clearTag must differ");
   // ntfy priorities run from 1 (min) to 5 (max), and they are written into the service as numbers
   for (const k of ["alarmPriority", "chimePriority"]) {
     if (!Number.isInteger(o[k]) || o[k] < 1 || o[k] > 5) {
@@ -296,6 +312,8 @@ class NtfyService : Service() {
         private const val SUBTEXT_TAG_PREFIX = ${kt(o.subTextTagPrefix)}
         private const val KEY_TAG_PREFIX = ${kt(o.keyTagPrefix)}
         private const val CLEAR_TAG = ${kt(o.clearTag)}
+        private const val STAY_TAG = ${kt(o.stayTag)}
+        private const val STAY_STOP_LABEL = ${kt(o.stayStopLabel)}
         private const val TAG = ${kt(o.logTag)}
         var topicUrl: String = BuildConfig.${o.buildConfigField}
         /** how often a start report is repeated while the socket is open; 0 reports only when it opens */
@@ -434,28 +452,7 @@ class NtfyService : Service() {
      * report goes out on its own thread and a failure is logged and dropped: the next one is the retry.
      * Does nothing when the build has no start report URL.
      */
-    private fun reportStart(why: String) {
-        val url = BuildConfig.${o.startReportUrlBuildConfigField}
-        if (url.isBlank()) return
-        Thread {
-            try {
-                val body = JSONObject()
-                    .put("uptime_s", SystemClock.elapsedRealtime() / 1000.0)
-                    .put("why", why)
-                    .toString()
-                val req = Request.Builder().url(url)
-                    .post(body.toRequestBody("application/json; charset=utf-8".toMediaType()))
-                val token = BuildConfig.${o.startReportTokenBuildConfigField}
-                if (token.isNotBlank()) req.header("Authorization", "Bearer $token")
-                val c = OkHttpClient.Builder().callTimeout(15, TimeUnit.SECONDS).build()
-                c.newCall(req.build()).execute().use { r ->
-                    if (!r.isSuccessful) Log.w(TAG, "start report: HTTP " + r.code)
-                }
-            } catch (e: Exception) {
-                Log.w(TAG, "start report failed: " + e.message)
-            }
-        }.start()
-    }
+    private fun reportStart(why: String) = postStartReport(this, why)
 
     /** One more report every REPORT_EVERY_MS while the socket is open, when the build asks for them. */
     private fun repeatStartReport() {
@@ -490,6 +487,8 @@ class NtfyService : Service() {
             // clear message with it takes it back
             val key = tagAfter(f.optJSONArray("tags"), KEY_TAG_PREFIX)
             val shown = (key ?: id).hashCode()
+            // the person swiped the line of this key away, so nothing more of it is shown
+            if (key != null && key in Dismissed.keys(this)) return
             if (CLEAR_TAG.isNotEmpty() && hasTag(f.optJSONArray("tags"), CLEAR_TAG)) {
                 if (key != null) getSystemService(NotificationManager::class.java).cancel(shown)
                 return
@@ -498,6 +497,7 @@ class NtfyService : Service() {
             val body = f.optString("message").ifBlank { title }
             val click = f.optString("click")
             val open = if (intoApp(click)) linkIntent(click) else packageManager.getLaunchIntentForPackage(packageName)
+            val stays = key != null && STAY_TAG.isNotEmpty() && hasTag(f.optJSONArray("tags"), STAY_TAG)
             // ntfy leaves the priority out for its default, 3
             val channel = channelFor(f.optInt("priority", 3))
             val n = NotificationCompat.Builder(this, channel)
@@ -507,14 +507,26 @@ class NtfyService : Service() {
                 // pulled down: the whole message, and the buttons
                 .setStyle(NotificationCompat.BigTextStyle().bigText(body))
                 .setSmallIcon(applicationInfo.icon)
-                .setAutoCancel(true)
+                // a line that stays: a tap and "clear all" leave it, and Android 14 and later still let the
+                // person swipe it away
+                .setAutoCancel(!stays)
+                .setOngoing(stays)
                 .setPriority(priorityFor(channel))
                 .apply {
                     subText(f.optJSONArray("tags"))?.let { setSubText(it) }
                     if (open != null) setContentIntent(
                         PendingIntent.getActivity(this@NtfyService, click.hashCode(), open, FLAGS)
                     )
-                    for ((label, tap) in buttons(id, shown, f.optJSONArray("actions"))) addAction(0, label, tap)
+                    val links = buttons(id, shown, f.optJSONArray("actions"))
+                    if (stays && key != null) {
+                        val gone = PendingIntent.getBroadcast(this@NtfyService, shown,
+                            NtfyDismissReceiver.intent(this@NtfyService, key, shown), FLAGS)
+                        setDeleteIntent(gone)
+                        // the button that stops the line does what the swipe does, and keeps its place among the three
+                        val stop = STAY_STOP_LABEL.isNotEmpty()
+                        for ((label, tap) in links.take(if (stop) MAX_BUTTONS - 1 else MAX_BUTTONS)) addAction(0, label, tap)
+                        if (stop) addAction(0, STAY_STOP_LABEL, gone)
+                    } else for ((label, tap) in links) addAction(0, label, tap)
                 }
                 .build()
             getSystemService(NotificationManager::class.java).notify(shown, n)
@@ -591,6 +603,74 @@ class NtfyService : Service() {
         if (tags == null) return false
         for (i in 0 until tags.length()) if (tags.optString(i) == tag) return true
         return false
+    }
+}
+
+/** The report reportStart describes, which the swipe of a line that stays sends too. */
+fun postStartReport(context: Context, why: String) {
+    val url = BuildConfig.${o.startReportUrlBuildConfigField}
+    if (url.isBlank()) return
+    val app = context.applicationContext
+    Thread {
+        try {
+            val body = JSONObject()
+                .put("uptime_s", SystemClock.elapsedRealtime() / 1000.0)
+                .put("why", why)
+            val gone = Dismissed.keys(app)
+            if (gone.isNotEmpty()) body.put("dismissed", JSONArray(gone))
+            val req = Request.Builder().url(url)
+                .post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+            val token = BuildConfig.${o.startReportTokenBuildConfigField}
+            if (token.isNotBlank()) req.header("Authorization", "Bearer $token")
+            val c = OkHttpClient.Builder().callTimeout(15, TimeUnit.SECONDS).build()
+            c.newCall(req.build()).execute().use { r ->
+                if (!r.isSuccessful) Log.w(${kt(o.logTag)}, "start report: HTTP " + r.code)
+            }
+        } catch (e: Exception) {
+            Log.w(${kt(o.logTag)}, "start report failed: " + e.message)
+        }
+    }.start()
+}
+
+/** The keys of the lines the person swiped away, oldest first. Kept on the phone, so a restart or a
+ *  message sent before the sender heard of the swipe does not bring one back. */
+object Dismissed {
+    private const val FILE = "expo_ntfy"
+    private const val NAME = "dismissed"
+    const val KEEP = 20
+
+    fun keys(context: Context): List<String> {
+        val kept = context.getSharedPreferences(FILE, Context.MODE_PRIVATE).getString(NAME, null) ?: return emptyList()
+        return try {
+            JSONArray(kept).let { a -> List(a.length()) { a.getString(it) } }
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+
+    @Synchronized fun add(context: Context, key: String) {
+        val next = (keys(context) - key + key).takeLast(KEEP)
+        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putString(NAME, JSONArray(next).toString()).apply()
+    }
+}
+
+/** What Android calls when the person swipes a line that stays away, and what its stop button calls. An
+ *  update of the line or a clear message never does. It is not exported, so only this app's own
+ *  notifications reach it. */
+class NtfyDismissReceiver : BroadcastReceiver() {
+    companion object {
+        const val EXTRA_KEY = "expo_ntfy_key"
+        const val EXTRA_SHOWN = "expo_ntfy_shown"
+        fun intent(context: Context, key: String, shown: Int): Intent =
+            Intent(context, NtfyDismissReceiver::class.java).putExtra(EXTRA_KEY, key).putExtra(EXTRA_SHOWN, shown)
+    }
+
+    override fun onReceive(context: Context, intent: Intent) {
+        val key = intent.getStringExtra(EXTRA_KEY) ?: return
+        Dismissed.add(context, key)
+        // a button leaves its notification in the tray, a swipe has removed it already
+        context.getSystemService(NotificationManager::class.java).cancel(intent.getIntExtra(EXTRA_SHOWN, 0))
+        postStartReport(context, "dismissed")
     }
 }
 
@@ -776,7 +856,9 @@ function addManifestEntries(manifest, app) {
       "android:theme": "@android:style/Theme.NoDisplay",
     },
   });
-  app.receiver = (app.receiver || []).filter((r) => r.$["android:name"] !== ".BootReceiver");
+  app.receiver = (app.receiver || []).filter(
+    (r) => ![".BootReceiver", ".NtfyDismissReceiver"].includes(r.$["android:name"]));
+  app.receiver.push({ $: { "android:name": ".NtfyDismissReceiver", "android:exported": "false" } });
   app.receiver.push({
     $: { "android:name": ".BootReceiver", "android:exported": "true" },
     "intent-filter": [
