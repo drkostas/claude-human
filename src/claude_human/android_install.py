@@ -25,9 +25,14 @@ before, and the install goes on only once someone answers it on the phone. A run
 file still running there waits for that one and starts no second install, and a run that ends while a dialog holds
 the install names the dialog. With --package, a phone that already runs this file is a success with nothing sent.
 
+Replacing an app closes it, so an install can take away what a person is doing. With --only-when-free the phone is
+asked whether somebody may be using it (android.in_use), once the file is whole there and right before `pm install`
+starts. That is the moment that counts, since sending the pieces can take minutes. A phone in use installs nothing,
+the file stays for the next run, and the command exits 3, as `android is-free` does.
+
     claude-human android install --serial HOST:PORT APK [--package NAME] [--folder /data/local/tmp/apk-install]
         [--piece-kb 4096] [--tries 4] [--first-extra 3] [--piece-s 120] [--slow-s 60] [--min-part-kb 256]
-        [--install-s 300] [--clear] [--json]
+        [--install-s 300] [--only-when-free] [--clear] [--json]
 
 An APK can carry secrets of its own (an app built with a token in its bundle, say). The folder on the phone is
 0700 and every piece 0600, and both are gone once the install succeeds or --clear runs.
@@ -43,6 +48,8 @@ import subprocess
 import tempfile
 import time
 from collections.abc import Callable, Mapping, Sequence
+
+from claude_human import android
 
 ADB = "adb"
 #: the folder on the phone that holds one subfolder per APK (named by its md5)
@@ -248,15 +255,17 @@ def clear(serial: str, folder: str = FOLDER, *, adb: str = ADB, env: Mapping[str
 def install(serial: str, apk: str, *, package: str | None = None, folder: str = FOLDER, piece: int = PIECE,
             tries: int = TRIES, first_extra: int = FIRST_EXTRA, piece_s: float = PIECE_S, slow_s: float = SLOW_S,
             min_part: int = MIN_PART, install_s: float = INSTALL_S, every: float = EVERY, look_s: float = LOOK_S,
-            adb: str = ADB,
+            only_when_free: bool = False, adb: str = ADB,
             env: Mapping[str, str] | None = None, run: Runner | None = None, sleep=time.sleep, clock=time.monotonic,
             say: Callable[[str], None] = print) -> dict:
     """Send `apk` to the phone in pieces, keep what arrived, join and check it there, and install it.
     Each piece gets `tries` tries, and the first one a run sends `first_extra` more. A piece that fails is sent again in
     smaller parts (down to `min_part` bytes), and once a push has run slowly the next pieces start in parts, so that
     each push stays under about half of `slow_s` seconds at the speed the last one had (see _parts_for).
-    Answers {outcome: success | failure | refused, why, md5, size, pieces, sent, reused, failed_tries, read_again,
-    split, parts_sent, waiting_for}, where read_again counts the pieces found whole only on the second read of their md5,
+    With `only_when_free` the phone is asked right before `pm install` starts whether somebody may be using it, and then
+    nothing is installed (outcome "waiting", `in_use` says why, and the file stays for the next run).
+    Answers {outcome: success | failure | refused | waiting, why, md5, size, pieces, sent, reused, failed_tries, read_again,
+    split, parts_sent, waiting_for, in_use}, where read_again counts the pieces found whole only on the second read of their md5,
     split counts the pieces that were sent in parts and parts_sent those parts, and waiting_for names a dialog on the
     phone that holds the install, or is None."""
     if not os.path.isfile(apk):
@@ -267,7 +276,7 @@ def install(serial: str, apk: str, *, package: str | None = None, folder: str = 
     q = shlex.quote(here)
     report = {"outcome": "failure", "why": "", "serial": serial, "apk": apk, "md5": md5, "size": size,
               "pieces": 0, "sent": 0, "reused": 0, "failed_tries": 0, "read_again": 0, "split": 0, "parts_sent": 0,
-              "waiting_for": None}
+              "waiting_for": None, "in_use": None}
 
     def fail(why: str) -> dict:
         report["why"] = why
@@ -292,7 +301,9 @@ def install(serial: str, apk: str, *, package: str | None = None, folder: str = 
             f"starting another")
     else:
         failed = _send_and_start(serial, apk, here, size, md5, piece, tries, first_extra, piece_s, slow_s, min_part,
-                                 every, run, sleep, clock, say, report)
+                                 every, run, sleep, clock, say, report, only_when_free)
+        if report["in_use"]:
+            report["outcome"] = "waiting"
         if failed:
             return fail(failed)
         say("joined and checked on the phone; installing there")
@@ -404,8 +415,9 @@ def _send_parts(serial: str, run: Runner, here: str, p: dict, n: int, tmp: str, 
 
 def _send_and_start(serial: str, apk: str, here: str, size: int, md5: str, piece: int, tries: int, first_extra: int,
                     piece_s: float, slow_s: float, min_part: int, every: float, run: Runner, sleep, clock,
-                    say: Callable[[str], None], report: dict) -> str | None:
-    """Send what is missing of `apk` into `here` on the phone, join it there, check it, and start pm install.
+                    say: Callable[[str], None], report: dict, only_when_free: bool = False) -> str | None:
+    """Send what is missing of `apk` into `here` on the phone, join it there, check it, and start pm install, unless
+    `only_when_free` and somebody may be using the phone at that moment.
     A piece goes whole while the link carries it, and in parts once it has failed or the last push that arrived
     ran slowly (see _parts_for). Counts into `report`, and answers why it failed, or None once the install has started."""
     q, qf = shlex.quote(here), shlex.quote(here.rsplit("/", 1)[0])
@@ -484,6 +496,11 @@ def _send_and_start(serial: str, apk: str, here: str, size: int, md5: str, piece
         _shell(serial, run, f"rm -f {q}/*")
         return ("the pieces joined on the phone do not make this file (md5 differs); they were removed, so the "
                 "next run sends them again")
+    if only_when_free:
+        # asked here and not before the pieces, because a person can pick the phone up while they are sent
+        report["in_use"] = android.in_use(serial, run=run)
+        if report["in_use"]:
+            return f"{report['in_use']}, so nothing was installed; the whole file stays on the phone for the next run"
     # install there, in the background, so a link that drops now does not stop it
     code, out = _shell(serial, run, start_command(here, size))
     if "started" not in out:
@@ -509,6 +526,8 @@ def main(argv: list[str]) -> int:
                    help="a piece the last push's speed puts above this many seconds is sent in parts")
     p.add_argument("--min-part-kb", type=int, default=MIN_PART // 1024, help="the smallest part a piece is sent in")
     p.add_argument("--install-s", type=float, default=INSTALL_S, help="seconds the install on the phone may take")
+    p.add_argument("--only-when-free", action="store_true",
+                   help="install nothing while somebody may be using the phone, asked right before the install (exit 3)")
     p.add_argument("--clear", action="store_true", help="remove the pieces kept on the phone, and install nothing")
     p.add_argument("--json", action="store_true", help="print the whole result as JSON")
     p.add_argument("--adb", default=ADB)
@@ -520,10 +539,10 @@ def main(argv: list[str]) -> int:
     else:
         result = install(a.serial, a.apk, package=a.package, folder=a.folder, piece=a.piece_kb * 1024,
                          tries=a.tries, first_extra=a.first_extra, piece_s=a.piece_s, slow_s=a.slow_s,
-                         min_part=a.min_part_kb * 1024, install_s=a.install_s, adb=a.adb,
+                         min_part=a.min_part_kb * 1024, install_s=a.install_s, only_when_free=a.only_when_free, adb=a.adb,
                          say=(lambda _s: None) if a.json else print)
     if a.json:
         print(json.dumps(result, ensure_ascii=False, indent=1))
     else:
         print(result["why"] if result["outcome"] == "success" else f"NOT INSTALLED: {result['why']}")
-    return {"success": 0, "refused": 2}.get(result["outcome"], 1)
+    return {"success": 0, "refused": 2, "waiting": 3}.get(result["outcome"], 1)
