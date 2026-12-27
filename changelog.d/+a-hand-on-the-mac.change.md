@@ -1,0 +1,1 @@
+`keys.hands_idle_seconds` says how long ago a hand last used a real keyboard, mouse or trackpad of the Mac. macOS's own idle time is reset by every click and key that a program posts, so a Mac that programs work on looks used all the time. The new function reads the time of the last report of each real device, and answers `None` when no device says it.

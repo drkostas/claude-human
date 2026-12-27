@@ -2,6 +2,9 @@
 the window brought forward and the front window put back, and stopped at the first refusal."""
 import io
 import json
+import plistlib
+import subprocess
+import types
 import urllib.error
 
 import pytest
@@ -23,6 +26,53 @@ def test_a_combination_is_a_key_code_and_its_modifier_flags():
 def test_the_idle_time_is_read_from_the_hid_system():
     assert keys.idle_s('  |   "HIDIdleTime" = 2500000000\n') == 2.5
     assert keys.idle_s("nothing here") is None and keys.idle_s(None) is None
+
+
+DAY = 86400 * 10**9
+
+
+def _device(usage, last, transport="SPI", page=1):
+    d = {"PrimaryUsagePage": page, "PrimaryUsage": usage, "Transport": transport}
+    return d if last is None else {**d, "DebugState": {"LastReportTime": last}}
+
+
+def _ioreg(*devices, rc=0, raw=None):
+    out = plistlib.dumps(list(devices)) if raw is None else raw
+    return lambda cmd, **k: types.SimpleNamespace(returncode=rc, stdout=out)
+
+
+def test_a_hand_is_the_newest_report_of_a_real_keyboard_mouse_or_trackpad():
+    now = 10 * DAY
+    assert keys.hands_s([_device(6, 9 * DAY), _device(2, 7 * DAY)], now) == 86400
+    assert keys.hands_s([_device(6, 2 * DAY), _device(2, now - 5 * 10**9, "USB")], now) == 5
+    assert keys.hands_s([_device(6, 0)], now) == 10 * 86400, "never used since the Mac started"
+
+
+def test_what_a_program_moves_is_no_hand():
+    now, real = 10 * DAY, _device(6, 4 * DAY)
+    for program in (_device(6, now, "Virtual"), _device(6, now, None), _device(138, now, "SPU", page=32),
+                    _device(5, now, "SPI", page=65280), _device(128, now, "USB")):
+        assert keys.hands_s([real, program], now) == 6 * 86400
+        assert keys.hands_s([program], now) is None, "no real device is unknown, never idle"
+
+
+def test_a_real_device_that_does_not_say_its_time_may_be_the_one_in_use():
+    now, real = 10 * DAY, _device(6, 4 * DAY)
+    assert keys.hands_s([real, _device(2, None, "USB")], now) is None
+    assert keys.hands_s([real, _device(2, now + 1, "USB")], now) is None, "a time ahead of the clock"
+
+
+def test_what_cannot_be_read_is_unknown():
+    now = lambda: 10 * DAY
+    assert keys.hands_idle_seconds(run=_ioreg(_device(6, 9 * DAY)), now_ns=now) == 86400
+    assert keys.hands_idle_seconds(run=_ioreg(_device(6, None)), now_ns=now) is None
+    assert keys.hands_idle_seconds(run=_ioreg(_device(6, 9 * DAY), rc=1), now_ns=now) is None
+    for raw in (b"", b"not a list", b"<plist><array><dict></plist>"):
+        assert keys.hands_idle_seconds(run=_ioreg(raw=raw), now_ns=now) is None
+
+    def hangs(cmd, **k):
+        raise subprocess.TimeoutExpired(cmd, 10)
+    assert keys.hands_idle_seconds(run=hangs, now_ns=now) is None
 
 
 class Mac:
