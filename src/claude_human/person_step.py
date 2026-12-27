@@ -58,9 +58,10 @@ _CONSENT = re.compile(
     r"authori[sz]e|(?:authori[sz]e|allow|grant)(?: access| (?!all\b|cookies\b|notifications\b|location\b)[\w .-]{1,40})"
     r"|εξουσιοδότηση|εξουσιοδοτώ", re.I)
 #: what a consent page says when its button only says "Continue" or "Allow". A site that asks for the location, the
-#: camera or cookies asks for something else, and so does a site that speaks of itself ("we would like to use")
+#: camera or cookies asks for something else, and so does a site that speaks of itself or of its partners ("we would
+#: like to use", "our partners want to access")
 _LETS_IN = re.compile(
-    r"(?<!\bwe )(?:\bwants? (?:additional |to )?access\b|\bis requesting (?:access|permission)\b"
+    r"(?<!\bwe )(?<!\bpartners )(?<!\bvendors )(?:\bwants? (?:additional |to )?access\b|\bis requesting (?:access|permission)\b"
     r"|\b(?:wants|would like) to (?:access|read|see|view|manage|use|connect|sign you in)\b)"
     r"(?![^.!?]{0,40}\b(?:location|camera|microphone|notifications?|cookies)\b)"
     r"|\b(?:will|to) allow\b[^!?]{1,80}?\bto access\b|\bζητά(?:ει)? πρόσβαση\b", re.I)
