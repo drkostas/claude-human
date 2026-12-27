@@ -310,7 +310,8 @@ passwords, never in one of their windows. The script may be async and assigns it
 - `--tab-url PART` (`brave.run_in_tab(part, code)`) runs in the one open tab whose address contains
   PART, on its page as it is, with nothing loaded and nothing brought forward. Use it for a page of
   several steps, where loading the page again clears what an earlier step filled in. No match, or more
-  than one, is refused before anything runs, and `brave.find_tab(part)` gives the tab.
+  than one, is refused before anything runs, and `brave.find_tab(part)` gives the tab. A program
+  that knows its tab gives `window` and `tab` too, and then a second tab at the same address does not matter.
 - A flow of several steps is one `--steps` call (`brave.run_steps`), not one call per step. A step is a
   script or a `wait` (a condition on the page, checked again and again, so it can wait for what the
   step before it caused), with its own `timeout` under the call's ceiling. It stops at the first step

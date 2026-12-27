@@ -1640,14 +1640,28 @@ def _guard_off(w: str, tab: str, app: str, blocker=None) -> None:
         osa(f'tell application "{app}" to execute {_target(w, tab)} javascript "{off}"', CLOSE_GRACE)
 
 
-def run_in_tab(part: str, code: str, *, timeout: float = 40, app: str = APP, blocker=None) -> dict:
+def _this_tab(window: str, tab: str, part: str, app: str) -> dict:
+    """The tab with these ids, as find_tab answers it, when its address contains `part` (LookupError else)."""
+    url = js_in(window, "location.href", app, tab=tab)
+    if not url or url == "missing value":
+        raise LookupError(f"tab {tab} of window {window} did not answer")
+    if not part or part not in url:
+        raise LookupError(f"tab {tab} of window {window} is not on an address containing {part!r}, so the script "
+                          f"did not run")
+    return {"window": window, "tab": tab, "url": url}
+
+
+def run_in_tab(part: str, code: str, *, timeout: float = 40, app: str = APP, blocker=None,
+               window: str | None = None, tab: str | None = None) -> dict:
     """Run `code` in the one open tab whose address contains `part`, on the page it holds now.
     Nothing is loaded, and no window or tab is brought forward or made active, so what an earlier
     step left in the page (a half-filled form, a scroll position) is still there. Returns
     {"result", "window", "tab", "url"}, with the result found as `run` finds it.
 
     The tab is chosen by `find_tab`: no match, or more than one, is refused (LookupError) before
-    anything runs. The tab may be one the person opened, so password and payment fields are out of
+    anything runs. A caller that knows its tab gives `window` and `tab` (their ids), and then that tab
+    is the one, whatever else is open at the same address, and its address must still contain `part`.
+    The tab may be one the person opened, so password and payment fields are out of
     its reach, with no way to turn that off (TAB_RULE, raised as Refused):
     - a tab on a payment host (PAYMENT_HOSTS) is refused before any script runs in it, and a page
       that holds a payment provider's frame a person can see, or a card field (autocomplete cc-*),
@@ -1658,12 +1672,14 @@ def run_in_tab(part: str, code: str, *, timeout: float = 40, app: str = APP, blo
 
     A macOS prompt that holds every Apple Event raises Blocked before anything runs, as in `run`,
     and `timeout` holds for the whole call."""
+    if (window is None) != (tab is None):
+        raise ValueError("give both window and tab, or neither")
     _refuse_if_blocked(blocker)
     global _deadline
     outer, _deadline = _deadline, time.monotonic() + timeout
-    guarded, w, tab = False, None, None
+    guarded, w = False, None
     try:
-        t = find_tab(part, app, timeout=timeout)
+        t = find_tab(part, app, timeout=timeout) if window is None else _this_tab(window, tab, part, app)
         w, tab = t["window"], t["tab"]
         _refuse_payment(w, tab, app, t["url"])
         guarded = True

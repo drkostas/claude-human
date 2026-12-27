@@ -14,7 +14,9 @@ module is that act in two steps, with the checks built in, so a caller cannot sk
 already has open and nothing is loaded. A site is described by `spec`, a dict the caller owns:
 
     box        CSS selector of the field the text goes into (a text input or a contenteditable)
-    send       CSS selector of the send button
+    send       CSS selector of the send button, or, for a button no selector names (one of many with
+               the same role, told apart only by its words), `send_js`: a JavaScript expression that
+               gives the element
     addressee  JavaScript expression that gives the name the page shows for who the message is to
     sent       JavaScript expression that is true once the page shows the message as sent
 
@@ -27,7 +29,9 @@ What the module promises:
 - The addressee is the one the page shows, read from the page, never one the caller passed in. The
   caller shows it to the person before `submit`.
 - `submit` re-reads the box and the addressee in the page itself, in the same script that presses
-  send, and presses nothing unless both equal what `stage` returned.
+  send, and presses nothing unless both equal what `stage` returned. A send button that is switched off
+  (`disabled` or `aria-disabled`) is not pressed either, since a press on it sends nothing and looks
+  like one that did.
 - A staged message can be submitted once. A second `submit` of the same one is refused, whatever
   the first one answered, so a send that could not be confirmed is never repeated by this module.
 - Password and payment fields stay out of reach, as in `brave.run_in_tab`, which every step uses.
@@ -48,10 +52,17 @@ from . import brave, page_actions
 SETTLE_MS = 300
 
 SPEC_KEYS = ("box", "send", "addressee", "sent")
+#: what may stand in the place of `send`
+SEND_JS = "send_js"
 
 
 class Mismatch(RuntimeError):
     """What the page holds is not what was meant, so nothing was sent."""
+
+
+class Unsure(RuntimeError):
+    """Send may have been pressed and nobody could read the page's answer. The message may be with the
+    other person already, so only a look at the page can tell, and it is never sent again from here."""
 
 
 class AlreadyStaged(RuntimeError):
@@ -68,7 +79,9 @@ class Staged:
 
 
 def _check_spec(spec: dict) -> None:
-    missing = [k for k in SPEC_KEYS if not isinstance(spec.get(k), str) or not spec[k].strip()]
+    def said(key: str) -> bool:
+        return isinstance(spec.get(key), str) and bool(spec[key].strip())
+    missing = [k for k in SPEC_KEYS if not said(k) and not (k == "send" and said(SEND_JS))]
     if missing:
         raise ValueError(f"the site description lacks {', '.join(missing)}")
 
@@ -105,10 +118,13 @@ def submit_script(spec: dict, staged: Staged) -> str:
     """Pure. The script that presses send only when the box and the addressee still equal `staged`."""
     return (_READ + "const sp=" + json.dumps(spec) + ",want=" + json.dumps(staged.text)
             + ",who=" + json.dumps(staged.addressee) + ";"
-            "const b=document.querySelector(sp.box),s=document.querySelector(sp.send);"
+            "const b=document.querySelector(sp.box),"
+            "s=sp.send_js?(0,eval)(sp.send_js):document.querySelector(sp.send);"
             "if(!b||!s)return JSON.stringify({error:'no box or send button'});"
             "const now=rd(b),to=String((0,eval)(sp.addressee));"
             "if(now!==want||to!==who)return JSON.stringify({error:'changed',typed:now,addressee:to});"
+            "if(s.disabled||(s.getAttribute&&s.getAttribute('aria-disabled')==='true'))"
+            "return JSON.stringify({error:'the send button is switched off'});"
             "s.click();return JSON.stringify({clicked:true});")
 
 
@@ -116,9 +132,9 @@ def _answer(out: dict) -> dict:
     try:
         data = json.loads(out["result"])
     except (KeyError, TypeError, ValueError):
-        raise RuntimeError(f"the page answered something unreadable ({str(out)[:200]}), so nothing was sent")
+        raise RuntimeError(f"the page answered something unreadable ({str(out)[:200]})")
     if not isinstance(data, dict):
-        raise RuntimeError("the page answered something unreadable, so nothing was sent")
+        raise RuntimeError("the page answered something unreadable")
     return data
 
 
@@ -152,14 +168,22 @@ def submit(part: str, spec: dict, staged: Staged, *, run: Callable[..., dict] | 
     """Press send, once, and only if the box and the addressee are still what `staged` holds.
 
     Returns True when send was pressed. Raises AlreadyStaged when this staged message was submitted
-    before (whatever happened then) and Mismatch when the page changed since `stage`. It does not
-    say the message arrived. `confirm` reads that."""
+    before (whatever happened then) and Mismatch when the page changed since `stage`. Raises Unsure when
+    the script went to the page and no answer that can be read came back, because the press may have
+    happened. Every other error means that nothing was sent. It does not say the message arrived.
+    `confirm` reads that."""
     run = run or brave.run_in_tab
     _check_spec(spec)
     if staged.submitted:
         raise AlreadyStaged("this message was already submitted, so it is not sent again")
     staged.submitted = True     # before the click, so a failure after it can never lead to a second one
-    data = _answer(run(part, submit_script(spec, staged)))
+    try:
+        data = _answer(run(part, submit_script(spec, staged)))
+    except (LookupError, brave.Refused):
+        raise                   # no such tab, or a page this tool never writes in: the press did not happen
+    except Exception as e:      # noqa: BLE001 - the script may have pressed before the answer was lost
+        raise Unsure(f"send may have been pressed, and the page's answer could not be read ({e.__class__.__name__}), "
+                     f"so look at the page before anything is sent again") from e
     if data.get("error") == "changed":
         raise Mismatch(f"the page changed since the text was typed (box {data.get('typed')!r}, "
                        f"addressee {data.get('addressee')!r}), so nothing was sent")
