@@ -1,7 +1,10 @@
 """Pictures for a task: stored by content, shrunk on macOS, handed back only by id."""
 import base64
+import os
 import shutil
 import struct
+import threading
+import time
 import zlib
 
 import pytest
@@ -147,3 +150,33 @@ def test_forget_deletes_nothing_for_an_id_of_another_form(store_dir):
     for pid in ("notes", "", None, "../notes", "*", "a" * 63):
         assert pictures.forget(pid) == []
     assert (store_dir / "notes.png").exists()
+
+
+def test_a_picture_given_again_a_moment_ago_stays_and_an_old_one_goes(store_dir, tmp_path):
+    src = tmp_path / "shot.gif"
+    src.write_bytes(b"GIF89a" + bytes(40))
+    pid = pictures.store(src)["id"]
+    kept = pictures.path_of(pid)
+    assert pictures.forget(pid, unused_s=600) == []                        # stored just now
+    hour_ago = time.time() - 3600
+    os.utime(kept, (hour_ago, hour_ago))
+    pictures.store(src)                                                    # a second task is given the same picture
+    assert pictures.forget(pid, unused_s=600) == [] and kept.exists()
+    os.utime(kept, (hour_ago, hour_ago))
+    assert pictures.forget(pid, unused_s=600) == [kept] and not kept.exists()
+
+
+def test_forget_and_store_take_turns_on_the_folder(store_dir, tmp_path):
+    src = tmp_path / "shot.gif"
+    src.write_bytes(b"GIF89a" + bytes(40))
+    pid = pictures.store(src)["id"]
+    hour_ago = time.time() - 3600
+    os.utime(pictures.path_of(pid), (hour_ago, hour_ago))
+    with pictures._held(store_dir):
+        waiting = threading.Thread(target=pictures.forget, args=(pid,), kwargs={"unused_s": 600})
+        waiting.start()
+        waiting.join(0.2)
+        assert waiting.is_alive() and pictures.path_of(pid)                # it waits for whoever holds the folder
+        os.utime(pictures.path_of(pid))                                    # which is what store does under the lock
+    waiting.join(5)
+    assert not waiting.is_alive() and pictures.path_of(pid)

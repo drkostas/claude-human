@@ -23,11 +23,14 @@ The folder is ``CLAUDE_HUMAN_PICTURES``, else ``~/.local/share/claude-human/pict
 from __future__ import annotations
 
 import base64
+import contextlib
+import fcntl
 import hashlib
 import os
 import re
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 ENV_FOLDER = "CLAUDE_HUMAN_PICTURES"
@@ -106,7 +109,10 @@ def store(path: str | os.PathLike, *, into: str | os.PathLike | None = None, max
     # sips writes HEIC and WebP badly or not at all, so those become JPEG and PNG (PNG keeps alpha)
     keep = {".heic": ".jpg", ".webp": ".png"}.get(ext, ext) if shrink else ext
     dest = out_dir / f"{pid}{keep}"
-    if not dest.exists():
+    with _held(out_dir):
+        if known := dest.exists():
+            os.utime(dest)              # given again now, which `forget` reads as in use
+    if not known:
         tmp = out_dir / f".{pid}{keep}"
         if shrink:
             fmt = {".jpg": "jpeg", ".png": "png", ".gif": "gif"}[keep]
@@ -124,6 +130,17 @@ def store(path: str | os.PathLike, *, into: str | os.PathLike | None = None, max
     return {"id": pid, "name": src.name, "width": w, "height": h, "bytes": dest.stat().st_size}
 
 
+@contextlib.contextmanager
+def _held(here: Path):
+    """The folder's own lock, for the moment in which a picture is found in use or deleted. It adds no file."""
+    fd = os.open(here, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
 def path_of(pid: str, *, into: str | os.PathLike | None = None) -> Path | None:
     """The stored file for an id, or None for an id of another form or one not stored."""
     if not _ID.match(pid or ""):
@@ -135,22 +152,29 @@ def path_of(pid: str, *, into: str | os.PathLike | None = None) -> Path | None:
     return None
 
 
-def forget(pid: str, *, into: str | os.PathLike | None = None) -> list[Path]:
+def forget(pid: str, *, into: str | os.PathLike | None = None, unused_s: float = 0) -> list[Path]:
     """Delete a stored picture and every small copy ``thumb`` made of it, and return the files that went.
 
     An id of another form, or one not stored, deletes nothing. A picture is stored once however often it was
     given, because its id is its content, so ask first whether something else still shows it.
+
+    Whoever stores a picture writes its id down a moment later, and until then nothing shows it. So pass
+    `unused_s`: a picture that was stored or given again in the last `unused_s` seconds stays. ``store`` and
+    this look take turns, so a picture is never deleted between being given again and that look.
     """
     if not _ID.match(pid or ""):
         return []
     here = folder(into)
+    if not here.is_dir():
+        return []
     gone = []
-    for p in [here / f"{pid}{ext}" for ext in _TYPES] + sorted((here / "thumbs").glob(f"{pid}-*.jpg")):
-        try:
-            p.unlink()
-        except FileNotFoundError:
-            continue
-        gone.append(p)
+    with _held(here):
+        kept = [p for ext in _TYPES if (p := here / f"{pid}{ext}").is_file()]
+        if unused_s and any(time.time() - p.stat().st_mtime < unused_s for p in kept):
+            return []
+        for p in kept + sorted((here / "thumbs").glob(f"{pid}-*.jpg")):
+            p.unlink(missing_ok=True)
+            gone.append(p)
     return gone
 
 

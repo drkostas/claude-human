@@ -1,0 +1,1 @@
+`pictures.forget` takes `unused_s`, and a picture that was stored or given again within that time stays. `pictures.store` renews the date of a picture it already has, and both take turns on the folder.
