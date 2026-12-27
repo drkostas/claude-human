@@ -1,0 +1,1 @@
+Added `person_step`, which reads from a page whether it asks for something only a person can do (a code, consent, proof of who they are, or a yes to new terms), so an automation calls a person only when there is a step for them.
