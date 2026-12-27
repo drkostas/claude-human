@@ -487,3 +487,50 @@ def test_wall_prints_local_time_with_milliseconds_and_its_offset():
     text = serving.wall(t)
     assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}[+-]\d\d:\d\d", text), text
     assert abs(datetime.fromisoformat(text).timestamp() - t) < 0.001
+
+
+def counter(**k):
+    at = [0.0]
+    return at, serving.RequestCount(300, 2, clock=lambda: at[0], **k)
+
+
+def test_request_count_counts_every_request_and_not_only_the_slow_ones():
+    at, c = counter()
+    assert [c.add("/inbox?chat=a", 0.1) for _ in range(5)] == [None] * 5
+    assert c.add("/inbox", 2.0) is None          # as long as the bound is not slower than it
+    assert c.add("/inbox", 2.1) is None
+    assert [c.add(f"/item/{i}", 0.1) for i in range(3)] == [None] * 3
+    assert c.add(None, 0.1) is None and c.add("", 0.1) is None
+    at[0] = 299.9
+    assert c.add("/", 0.1) is None
+    at[0] = 300.0
+    line = c.add("/item/9", 5)
+    assert line == ("counted 14 request(s) in 300 s, 2 slower than 2 s (14.3%), all/slow by path: "
+                    "/inbox 7/1, /item 4/1, (no path) 2/0, / 1/0")
+
+
+def test_request_count_begins_each_window_with_nothing():
+    at, c = counter()
+    c.add("/a", 9)
+    at[0] = 301
+    assert c.add("/a", 0).startswith("counted 2 request(s) in 301 s, 1 slower")
+    at[0] = 400
+    assert c.add("/b", 0) is None
+    assert c.close().startswith("counted 1 request(s) in 99 s, 0 slower") and c.close() is None
+
+
+def test_request_count_names_a_slow_path_before_a_busy_one_and_loses_none():
+    at, c = counter(most=2)
+    for name, n in (("/busy", 50), ("/more", 40), ("/some", 3)):
+        for _ in range(n):
+            c.add(name, 0)
+    c.add("/rare", 7)
+    assert c.close().endswith("all/slow by path: /rare 1/1, /busy 50/0, 2 others 43/0")
+
+
+def test_request_count_loses_no_request_between_threads():
+    _at, c = counter()
+    threads = [threading.Thread(target=lambda: [c.add("/x", 0) for _ in range(2000)]) for _ in range(8)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert c.close().startswith("counted 16000 request(s)")

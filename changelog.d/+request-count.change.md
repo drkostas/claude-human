@@ -1,0 +1,1 @@
+`claude_human.serving.RequestCount` counts every finished request of a server by the first part of its path, and gives one line for each window of time with how many there were and how many were slow. A log of the slow requests alone cannot say how often a server is slow.
