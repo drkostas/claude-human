@@ -25,12 +25,14 @@ ctrl, alt (or opt), shift and fn.
 from __future__ import annotations
 
 import json
+import plistlib
 import re
 import subprocess
 import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterable, Mapping
+from xml.parsers.expat import ExpatError
 
 from .desktops import YABAI
 
@@ -86,14 +88,62 @@ def idle_s(ioreg: str | None) -> float | None:
 
 
 def idle_seconds(*, run: Callable = subprocess.run, env: Mapping[str, str] | None = None) -> float | None:
-    """Seconds since the person last used the keyboard, mouse or trackpad, or None when macOS did
-    not say."""
+    """Seconds since the last keyboard, mouse or trackpad input, or None when macOS did not say. Input
+    that a program posts counts too. `hands_idle_seconds` counts only the real devices."""
     try:
         r = run(["/usr/sbin/ioreg", "-c", "IOHIDSystem", "-d", "4"], capture_output=True, text=True,
                 timeout=10, env=env)
     except (OSError, subprocess.SubprocessError):
         return None
     return idle_s(r.stdout) if r.returncode == 0 else None
+
+
+#: the HID usages a hand moves, on the generic desktop page: pointer, mouse, keyboard, keypad
+HAND_USAGES = frozenset({1, 2, 6, 7})
+
+
+def hands_s(services: Iterable[dict], now_ns: int) -> float | None:
+    """Pure. Seconds since a real keyboard, mouse or trackpad last sent a report, from the entries of
+    ``ioreg -a -r -c IOHIDEventService`` and this Mac's uptime in nanoseconds. None when there is no such
+    device, or when one of them does not say it, because that one may be the one in use.
+
+    An event that a program posts reaches the windows and resets the idle time above, but it comes from
+    no device, so it leaves these times alone. A device on no transport, or on a virtual one, belongs to
+    a program too (a virtual keyboard driver, the emulated Touch Bar). One that has not reported since
+    the Mac started counts from the start."""
+    ages = []
+    for d in services:
+        if d.get("PrimaryUsagePage") != 1 or d.get("PrimaryUsage") not in HAND_USAGES:
+            continue
+        if str(d.get("Transport") or "Virtual").lower() == "virtual":
+            continue
+        last = (d.get("DebugState") or {}).get("LastReportTime")
+        if not isinstance(last, int) or not 0 <= last <= now_ns:
+            return None
+        ages.append((now_ns - last) / 1e9)
+    return min(ages) if ages else None
+
+
+def hands_idle_seconds(*, run: Callable = subprocess.run, env: Mapping[str, str] | None = None,
+                       now_ns: Callable[[], int] | None = None) -> float | None:
+    """Seconds since a hand last used a keyboard, mouse or trackpad of this Mac, or None when that
+    cannot be read. Unlike `idle_seconds`, clicks and keys posted by programs do not count, and neither
+    does somebody who works on this Mac from another device.
+
+    Not knowing is not the same as nobody: treat None as unknown. The seconds are those the Mac was
+    awake, so after a sleep the answer is too short rather than too long. A device that was unplugged
+    takes its time with it, so a caller that watches a Mac with such devices keeps the newest one.
+
+    macOS answers with megabytes, about half a second of work. A hand resets the idle time too, so when
+    `idle_seconds` is long enough already, there is no need to ask."""
+    try:
+        r = run(["/usr/sbin/ioreg", "-a", "-r", "-d", "1", "-c", "IOHIDEventService"], capture_output=True,
+                timeout=10, env=env)
+        services = plistlib.loads(r.stdout) if r.returncode == 0 and r.stdout else []
+    except (OSError, subprocess.SubprocessError, plistlib.InvalidFileException, ExpatError):
+        return None
+    now = now_ns() if now_ns else time.clock_gettime_ns(time.CLOCK_UPTIME_RAW)
+    return hands_s([d for d in services if isinstance(d, dict)], now)
 
 
 #: windows smaller than this are a menu bar item or a helper of the app, not what keys go to
