@@ -53,6 +53,14 @@ request, attaches one: a handler that opens a database connection can label the 
 connection's server process id, which is the id the database lists the session under.
 
     serving.label("db pid", conn.info.backend_pid)
+
+A log of the slow requests alone cannot say how often the server is slow, because nothing counts the
+others. `RequestCount` counts every finished request by the first part of its path and gives one line
+for each window of time, with how many there were and how many of them were slow.
+
+    count = serving.RequestCount(every_s=300, slow_s=2)
+    ...
+    line = count.add(path, seconds)           # after each request, None until the window has passed
 """
 from __future__ import annotations
 
@@ -248,6 +256,55 @@ def watch_running(server, after_s: float, log: Callable[[str], None], *,
 
     threading.Thread(target=run, name="watch_running", daemon=True).start()
     return stop
+
+
+class RequestCount:
+    """Counts finished requests, all and slow, in windows of `every_s` seconds. A request is slow when it
+    took more than `slow_s` seconds. Requests are grouped by the first part of the path, because the
+    parts after it are often ids, and a group for each id would count nothing. A path that is empty or
+    does not start with "/" is counted under "(no path)". At most `most` groups are named in a line, the
+    largest first but every group with a slow request before those with none, and the others are one sum,
+    so the numbers of a line always add up to its total. Safe to call from many threads."""
+
+    NO_PATH = "(no path)"
+
+    def __init__(self, every_s: float, slow_s: float, *, most: int = 12,
+                 clock: Callable[[], float] = time.monotonic):
+        self.every_s, self.slow_s, self.most, self._clock = every_s, slow_s, most, clock
+        self._lock = threading.Lock()
+        self._groups: dict[str, list[int]] = {}      # first part of the path -> [all, slow]
+        self._since = clock()
+
+    def group(self, path: Optional[str]) -> str:
+        if not isinstance(path, str) or not path.startswith("/"):
+            return self.NO_PATH
+        return "/" + path.split("?", 1)[0].lstrip("/").split("/", 1)[0]
+
+    def add(self, path: Optional[str], seconds: float) -> Optional[str]:
+        """Count one finished request. Returns the line of the window when this request is the first one
+        to finish after the window's end (it is counted in it), and None otherwise."""
+        with self._lock:
+            row = self._groups.setdefault(self.group(path), [0, 0])
+            row[0] += 1
+            row[1] += seconds > self.slow_s
+            return self._line() if self._clock() - self._since >= self.every_s else None
+
+    def close(self) -> Optional[str]:
+        """The line of the window so far, for a server that stops. None when nothing was counted."""
+        with self._lock:
+            return self._line() if self._groups else None
+
+    def _line(self) -> str:
+        now = self._clock()
+        took, rows = now - self._since, sorted(self._groups.items(), key=lambda r: (-(r[1][1] > 0), -r[1][0], r[0]))
+        self._groups, self._since = {}, now
+        every, slow = sum(r[0] for _, r in rows), sum(r[1] for _, r in rows)
+        said = [f"{name} {n}/{s}" for name, (n, s) in rows[: self.most]]
+        rest = [r for _, r in rows[self.most:]]
+        if rest:
+            said.append(f"{len(rest)} others {sum(r[0] for r in rest)}/{sum(r[1] for r in rest)}")
+        return (f"counted {every} request(s) in {took:.0f} s, {slow} slower than {self.slow_s:g} s "
+                f"({100 * slow / every:.1f}%), all/slow by path: {', '.join(said)}")
 
 
 def serve_until_stopped(server, *, drain_s: float = DRAIN_S, signals=(signal.SIGTERM,),
