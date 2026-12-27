@@ -135,6 +135,25 @@ def path_of(pid: str, *, into: str | os.PathLike | None = None) -> Path | None:
     return None
 
 
+def forget(pid: str, *, into: str | os.PathLike | None = None) -> list[Path]:
+    """Delete a stored picture and every small copy ``thumb`` made of it, and return the files that went.
+
+    An id of another form, or one not stored, deletes nothing. A picture is stored once however often it was
+    given, because its id is its content, so ask first whether something else still shows it.
+    """
+    if not _ID.match(pid or ""):
+        return []
+    here = folder(into)
+    gone = []
+    for p in [here / f"{pid}{ext}" for ext in _TYPES] + sorted((here / "thumbs").glob(f"{pid}-*.jpg")):
+        try:
+            p.unlink()
+        except FileNotFoundError:
+            continue
+        gone.append(p)
+    return gone
+
+
 #: the longest side a card-sized copy keeps, and the largest file that is shown as it is instead
 THUMB_SIDE = 900
 THUMB_KEEP_BYTES = 150 * 1024

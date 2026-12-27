@@ -126,3 +126,24 @@ def test_a_picture_small_enough_for_a_card_still_gets_a_smaller_copy(tmp_path, s
 def test_what_a_copy_may_keep_follows_its_size():
     assert pictures._keep_bytes(pictures.THUMB_SIDE) == pictures.THUMB_KEEP_BYTES == pictures._keep_bytes(1600)
     assert pictures._keep_bytes(450) == pictures.THUMB_KEEP_BYTES // 4
+
+
+def test_forget_takes_the_picture_and_its_small_copies_and_nothing_else(store_dir):
+    mine, other = "a" * 64, "b" * 64
+    (store_dir / "thumbs").mkdir(parents=True)
+    for pid in (mine, other):
+        (store_dir / f"{pid}.png").write_bytes(b"x")
+        (store_dir / "thumbs" / f"{pid}-900.jpg").write_bytes(b"x")
+    (store_dir / "thumbs" / f"{mine}-400.jpg").write_bytes(b"x")
+    assert len(pictures.forget(mine)) == 3
+    assert pictures.path_of(mine) is None and pictures.path_of(other) is not None
+    assert [p.name for p in (store_dir / "thumbs").iterdir()] == [f"{other}-900.jpg"]
+    assert pictures.forget(mine) == []                                     # gone already
+
+
+def test_forget_deletes_nothing_for_an_id_of_another_form(store_dir):
+    (store_dir / "notes.png").parent.mkdir(parents=True, exist_ok=True)
+    (store_dir / "notes.png").write_bytes(b"x")
+    for pid in ("notes", "", None, "../notes", "*", "a" * 63):
+        assert pictures.forget(pid) == []
+    assert (store_dir / "notes.png").exists()
