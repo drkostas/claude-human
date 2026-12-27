@@ -122,7 +122,7 @@ class _Worker:
         if self.mute or not select.select([self.said], [], [], 0)[0]:
             return False
         said = os.read(self.said, 1)
-        self.mute = not said                         # it closed its end without a word, so there is nothing more to wait for there
+        self.mute = not said                         # it closed its end without a word, so it will never say it
         return said == b"1"
 
     def stop(self, within: float) -> None:
@@ -201,7 +201,7 @@ class Keeper:
         elif not self.current and not self.stopping:
             times.append(self.start_at)
         left = max(0.0, min(times) - time.monotonic()) if times else None
-        select.select([self._wake_r, *([self.coming.said] if self.coming and not self.coming.mute else [])], [], [], left)
+        select.select([self._wake_r, *([self.coming.said] if self.coming else [])], [], [], left)
         with contextlib.suppress(BlockingIOError):
             os.read(self._wake_r, 4096)
 
@@ -214,6 +214,15 @@ class Keeper:
             if w.process.poll() is not None:
                 w.forget()
                 self.leaving.remove(w)
+
+    @staticmethod
+    def _ended(w: _Worker) -> bool:
+        """Whether the worker is over. One that hung up may be ending just now, so that one gets a second to do it."""
+        if not w.mute:
+            return w.process.poll() is not None
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            w.process.wait(1)
+        return w.process.poll() is not None
 
     def _gave_up(self, why: str) -> None:
         w, self.coming = self.coming, None
@@ -235,8 +244,10 @@ class Keeper:
                     before.stop(self.stop_s)
                     self.leaving.append(before)
                 self.log("reloaded" if before else "ready")
-            elif self.coming.process.poll() is not None:
+            elif self._ended(self.coming):
                 self._gave_up(f"the new worker ended with {self.coming.process.returncode} before it was ready")
+            elif self.coming.mute:
+                self._gave_up("the new worker hung up without saying that it is ready")
             elif now - self.coming.started >= self.ready_s:
                 self._gave_up(f"the new worker was not ready after {self.ready_s:g} s")
         if self.current and self.current.process.poll() is not None:

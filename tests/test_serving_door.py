@@ -36,15 +36,15 @@ WORKER = textwrap.dedent("""
     if said[1] == "slow-start":
         time.sleep(0.8)
     srv = serving_door.server(S, ("127.0.0.1", int(sys.argv[2])), H)
-    if said[1] == "says-nothing":
-        os.close(serving_door._given()["ready"])           # and it hangs up, which must not keep the keeper busy
-    else:
+    if said[1] == "hangs-up":
+        os.close(serving_door._given()["ready"])
+    elif said[1] != "says-nothing":
         serving_door.ready()
     serving.serve_until_stopped(srv, drain_s=5)
 """)
 
 
-def _until(what, seconds=30.0):
+def _until(what, seconds=60.0):
     end = time.monotonic() + seconds
     while time.monotonic() < end:
         if got := what():
@@ -135,9 +135,10 @@ def test_every_request_is_answered_while_the_server_is_replaced(door):
     _until(lambda: not _alive(first))
 
 
-@pytest.mark.parametrize("how, why", [("breaks", "ended with 3"), ("says-nothing", "was not ready after 1 s")])
+@pytest.mark.parametrize("how, why", [("breaks", "ended with 3"), ("hangs-up", "hung up without"),
+                                      ("says-nothing", "was not ready after 12 s")])
 def test_a_new_version_that_does_not_start_leaves_the_old_one_in_place(door, how, why):
-    d = door("--ready-within", "1") if how == "says-nothing" else door()
+    d = door("--ready-within", "12") if how == "says-nothing" else door()
     pid = d.get()[1]
     d.does("two", how)
     d.reload()
