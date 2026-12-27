@@ -1167,15 +1167,19 @@ def _await_new_document(window: str, app: str, before: str | None, url: str, blo
     address other than the one before means the document has changed, which also covers a redirect,
     where the page that answers is not the one that was asked for.
 
-    Nothing is waited for when the previous address could not be read, or when the window already
-    held the address being asked for, since no change is coming in either case.
+    Nothing is waited for when the previous address could not be read.
+
+    A window that already holds the address being asked for loads it again (measured in a real window,
+    with and without a fragment), so the old document stands there for a moment and answers the
+    caller's condition. Its address will not change, so there only the mark tells the two apart, and
+    without a mark nothing is waited for.
 
     An address alone cannot tell a new document from the old one when the site sends the new page
     back to the address the window held, as a site that adds a slash does (asked for
     /messages?mode=user, landed on /messages/?mode=user, which the window already showed). The
     wait then ran out, and said Brave had not answered. So the old document carries `mark`
     (`_mark_document`), and a document without it is new at any address."""
-    if before is None or before == url:
+    if before is None or (before == url and mark is None):
         return
     calls = _Calls(window, app)
     while True:
@@ -1192,7 +1196,7 @@ def _await_new_document(window: str, app: str, before: str | None, url: str, blo
         elif mark is not None and _still_marked(window, app, mark) is False:
             return
         if time.monotonic() >= _deadline:
-            _ran_out(blocker, f"the window to leave {_no_query(before)}", timeout, calls)
+            _ran_out(blocker, f"the window to {'load' if before == url else 'leave'} {_no_query(before)}{' again' if before == url else ''}", timeout, calls)
         time.sleep(pause)
 
 
@@ -1321,7 +1325,7 @@ def _run_within(url, code, wait_for, timeout, keep_open, window, key, app, state
                 _refuse_if_blocked(blocker)
                 if given:
                     _refuse_if_gone(window, app)
-            mark = _mark_document(window, app) if before is not None and before != url else None
+            mark = _mark_document(window, app) if before is not None else None
             osa(f'tell application "{app}" to set URL of active tab of (first window whose id is '
                 f'{window}) to "{_quoted(url)}"')
             _await_new_document(window, app, before, url, blocker, timeout, mark=mark)
