@@ -74,6 +74,12 @@ def test_what_cannot_be_read_is_unknown():
         raise subprocess.TimeoutExpired(cmd, 10)
     assert keys.hands_idle_seconds(run=hangs, now_ns=now) is None
 
+    def says_its_time(*a, timeout, **k):
+        waited.append(timeout)
+        return hangs(*a, timeout=timeout, **k)
+    waited: list = []
+    assert keys.hands_idle_seconds(run=says_its_time, now_ns=now, timeout=25) is None and waited == [25]
+
 
 class Mac:
     """The commands press runs and the station it posts to, from a small model: how long the

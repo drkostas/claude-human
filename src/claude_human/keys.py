@@ -125,7 +125,7 @@ def hands_s(services: Iterable[dict], now_ns: int) -> float | None:
 
 
 def hands_idle_seconds(*, run: Callable = subprocess.run, env: Mapping[str, str] | None = None,
-                       now_ns: Callable[[], int] | None = None) -> float | None:
+                       now_ns: Callable[[], int] | None = None, timeout: float = 10) -> float | None:
     """Seconds since a hand last used a keyboard, mouse or trackpad of this Mac, or None when that
     cannot be read. Unlike `idle_seconds`, clicks and keys posted by programs do not count, and neither
     does somebody who works on this Mac from another device.
@@ -135,10 +135,11 @@ def hands_idle_seconds(*, run: Callable = subprocess.run, env: Mapping[str, str]
     takes its time with it, so a caller that watches a Mac with such devices keeps the newest one.
 
     macOS answers with megabytes, about half a second of work. A hand resets the idle time too, so when
-    `idle_seconds` is long enough already, there is no need to ask."""
+    `idle_seconds` is long enough already, there is no need to ask. On a machine with far more to do than
+    it can, that half second can take longer than `timeout` seconds, which also answers None."""
     try:
         r = run(["/usr/sbin/ioreg", "-a", "-r", "-d", "1", "-c", "IOHIDEventService"], capture_output=True,
-                timeout=10, env=env)
+                timeout=timeout, env=env)
         services = plistlib.loads(r.stdout) if r.returncode == 0 and r.stdout else []
     except (OSError, subprocess.SubprocessError, plistlib.InvalidFileException, ExpatError):
         return None
