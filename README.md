@@ -658,6 +658,10 @@ cd examples/expo-tasks && npm ci && npm run typecheck && npm test
 
 The tests do not need any grant. They cover the argument parsing, the station server (run on a free port with a fake screen and a fake input sink), its input logic and recipe runner with a stand-in for Quartz, the path settings, the window and panel detection on recorded window lists, the typing logic with a fake helper, the notifier against a fake ntfy server in a thread, the task engine and its HTTP server against a temporary task file, the ntfy logic, the config plugin run against a fixture Android project, the task client against a fake `fetch` and against the real task server, the app retire and its undo against a stand-in launchctl, the session lock between threads and between real processes with a stand-in `bw`, and the example app's logic. On macOS one test also compiles `sckshot` without signing it.
 
+## Related projects
+
+- [claude-ops](https://github.com/drkostas/claude-ops) finds, starts and messages Claude Code chats, for people who run many of them on one machine.
+
 ## License
 
 MIT
