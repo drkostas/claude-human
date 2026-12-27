@@ -267,7 +267,20 @@ describe("what a message shows", () => {
     expect(handle).toContain(".setContentText(firstLine(body))");
     expect(handle).toContain(".setStyle(NotificationCompat.BigTextStyle().bigText(body))");
     expect(handle).not.toContain(".setContentText(body)");
-    expect(fn(kotlin, "firstLine")).toContain("body.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() } ?: body");
+    expect(fn(kotlin, "firstLine")).toContain("whole.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() } ?: return body");
+  });
+
+  it("draws the places its tags name in bold, folded and pulled down, and none without the option", async () => {
+    const plain = await prebuild({}, ENV);
+    expect(plain.kotlin).toContain('private const val BOLD_TAG_PREFIX = ""');
+    expect(fn(plain.kotlin, "withBold")).toContain("if (tags == null || BOLD_TAG_PREFIX.isEmpty()) return message");
+    const { kotlin } = await prebuild({ boldTagPrefix: "bold:" }, ENV);
+    expect(kotlin).toContain('private const val BOLD_TAG_PREFIX = "bold:"');
+    expect(fn(kotlin, "handle")).toContain('withBold(message, f.optJSONArray("tags"))');
+    // a place outside the message would make setSpan throw, and the message would never show
+    expect(fn(kotlin, "withBold")).toContain("if (from < to && to <= message.length) out.setSpan(");
+    // the folded line is a part of the same text, so it keeps its bold words
+    expect(fn(kotlin, "firstLine")).toContain("return body.subSequence(from, from + line.length)");
   });
 
   it("shows a tag that has the sub text prefix in the header, and no tag without the option", async () => {

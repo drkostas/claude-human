@@ -52,6 +52,9 @@
  *                     3, so a message published without one is silent unless this is set to 3.
  *   subTextTagPrefix  a tag that starts with this is shown, without it, next to the app's name in
  *                     the notification's header (default "": no tag is shown)
+ *   boldTagPrefix     each tag that starts with this names one place of the message to draw in bold, as
+ *                     two numbers, "bold:0-12" for the first twelve characters with the prefix "bold:".
+ *                     A place that is not in the message is left out (default "": nothing is bold)
  *   keyTagPrefix      a tag that starts with this names the notification by the rest of the tag:
  *                     a later message with the same key replaces it instead of adding another
  *                     (default "": every message is its own notification)
@@ -204,6 +207,7 @@ function resolveOptions(config, options = {}, env = process.env) {
     chimePriority: options.chimePriority !== undefined ? options.chimePriority : 4,
     subTextTagPrefix: options.subTextTagPrefix || "",
     keyTagPrefix: options.keyTagPrefix || "",
+    boldTagPrefix: options.boldTagPrefix || "",
     clearTag: options.clearTag || "",
     stayTag: options.stayTag || "",
     stayStopLabel: options.stayStopLabel || "",
@@ -265,11 +269,15 @@ function renderKotlin(o) {
 
 import android.app.*
 import android.content.*
+import android.graphics.Typeface
 import android.media.AudioAttributes
 import android.media.RingtoneManager
 import android.os.Build
 import android.os.IBinder
 import android.os.SystemClock
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.StyleSpan
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import okhttp3.*
@@ -311,6 +319,8 @@ class NtfyService : Service() {
         const val FLAGS = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         private const val SUBTEXT_TAG_PREFIX = ${kt(o.subTextTagPrefix)}
         private const val KEY_TAG_PREFIX = ${kt(o.keyTagPrefix)}
+        private const val BOLD_TAG_PREFIX = ${kt(o.boldTagPrefix)}
+        private val BOLD_PLACE = Regex("([0-9]{1,6})-([0-9]{1,6})")
         private const val CLEAR_TAG = ${kt(o.clearTag)}
         private const val STAY_TAG = ${kt(o.stayTag)}
         private const val STAY_STOP_LABEL = ${kt(o.stayStopLabel)}
@@ -494,7 +504,8 @@ class NtfyService : Service() {
                 return
             }
             val title = f.optString("title").ifBlank { ${kt(o.defaultTitle)} }
-            val body = f.optString("message").ifBlank { title }
+            val message = f.optString("message")
+            val body: CharSequence = if (message.isBlank()) title else withBold(message, f.optJSONArray("tags"))
             val click = f.optString("click")
             val open = if (intoApp(click)) linkIntent(click) else packageManager.getLaunchIntentForPackage(packageName)
             val stays = key != null && STAY_TAG.isNotEmpty() && hasTag(f.optJSONArray("tags"), STAY_TAG)
@@ -582,8 +593,31 @@ class NtfyService : Service() {
     }
 
     /** The message's first line that has text, for the folded notification. */
-    private fun firstLine(body: String): String =
-        body.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() } ?: body
+    private fun firstLine(body: CharSequence): CharSequence {
+        val whole = body.toString()
+        val line = whole.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() } ?: return body
+        // only empty lines stand before it, so it begins where it is first found, and it keeps its bold words
+        val from = whole.indexOf(line)
+        return body.subSequence(from, from + line.length)
+    }
+
+    /**
+     * The message with the places its tags name drawn in bold. A place counts characters as Java, Kotlin
+     * and JavaScript do (UTF-16 units), from the first one to draw to the one after the last. A place that
+     * is no two numbers, is empty or ends after the message is left out, and the rest is still drawn.
+     */
+    private fun withBold(message: String, tags: JSONArray?): CharSequence {
+        if (tags == null || BOLD_TAG_PREFIX.isEmpty()) return message
+        val out = SpannableString(message)
+        for (i in 0 until tags.length()) {
+            val tag = tags.optString(i)
+            if (!tag.startsWith(BOLD_TAG_PREFIX)) continue
+            val place = BOLD_PLACE.matchEntire(tag.substring(BOLD_TAG_PREFIX.length)) ?: continue
+            val (from, to) = place.destructured.let { (a, b) -> a.toInt() to b.toInt() }
+            if (from < to && to <= message.length) out.setSpan(StyleSpan(Typeface.BOLD), from, to, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        return out
+    }
 
     /** The first tag that starts with SUBTEXT_TAG_PREFIX, without it, for the header next to the
      *  app's name. No tag is shown when the prefix is empty. */

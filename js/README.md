@@ -17,7 +17,7 @@ npm install @drkostas/expo-ntfy
 The same tarball is attached to the GitHub release of the version's tag, `expo-ntfy-v<version>`, and installs from there by URL:
 
 ```bash
-npm install https://github.com/drkostas/claude-human/releases/download/expo-ntfy-v0.10.0/drkostas-expo-ntfy-0.10.0.tgz
+npm install https://github.com/drkostas/claude-human/releases/download/expo-ntfy-v0.11.0/drkostas-expo-ntfy-0.11.0.tgz
 ```
 
 It expects `expo`, `expo-notifications`, `react` and `react-native` in the app, and `expo-background-task` and `expo-task-manager` if you use the background poll.
@@ -64,6 +64,7 @@ The topic URL comes from `EXPO_PUBLIC_NTFY_URL` at prebuild time, or from the `u
 | `ongoingChannelId`, `ongoingChannelName`, `ongoingChannelDescription` | `ntfy_connection`, `Connection`, a short text |
 | `ongoingTitle`, `ongoingText` | `<expo.name> is connected`, `waiting for messages` |
 | `keyTagPrefix` | empty, so every message is a notification of its own |
+| `boldTagPrefix` | empty, so nothing in a message is bold |
 | `clearTag` | empty, so no message removes a notification |
 | `stayTag` | empty, so every notification goes at a tap |
 | `stayStopLabel` | empty, so such a line has no stop button |
@@ -102,6 +103,7 @@ A message's click URL opens the app only when it starts with `linkPrefix`. A not
 - Do Not Disturb lets the alarm through wherever it lets alarms through. The alarm channel also asks to bypass Do Not Disturb, and Android keeps that only when the app has Do Not Disturb access, which the person grants in the system settings. The app is listed there because the manifest asks for `ACCESS_NOTIFICATION_POLICY`.
 - With `keyTagPrefix` set (for example `"key:"`), a tag such as `key:build-7` names the notification. A later message with the same key replaces it in its place, and one that also carries `clearTag` removes it.
 - With `stayTag` set as well (for example `"stay"`), a message that carries it is a line that follows something for hours or days. Each message replaces the one before it, a tap opens its link and leaves the line in the tray, and "clear all" leaves it too. On Android 14 and later the person can swipe it away, and then no later message with that key is shown, not even after a restart. With `stayStopLabel` (for example `"Stop"`) the line also has a button that does what the swipe does, without opening the app. To follow the same thing again, use a new key. For the end, send a last message with the same key and without `stayTag`, at a priority that chimes if you want a sound.
+- With `boldTagPrefix` set (for example `"bold:"`), each tag that starts with it names one place of the message to draw in bold, folded and pulled down. `bold:0-12` is the first twelve characters. Characters are counted as JavaScript counts them (UTF-16 units, so most emoji count as two), in the message as the phone receives it. ntfy removes spaces around a message, so count after that. Use one tag for each place, because ntfy separates tags with commas. A place that is not in the message is left out.
 - With `subTextTagPrefix` set (for example `"area:"`), the first tag that starts with it is shown, without the prefix, next to the app's name in the notification's header.
 - Android fixes a channel's sound when the channel is created. The person can still change each channel's sound in the app's notification settings.
 
