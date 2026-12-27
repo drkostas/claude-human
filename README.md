@@ -227,6 +227,20 @@ claude-human brave profiles                                            # Default
 claude-human brave https://example.org/ read.js --profile "Profile 1"  # in that profile's window
 ```
 
+### Closing a window without losing what was typed
+
+A page forgets what was typed into it when its window closes. `unsent.why_keep` looks at every page of a window and
+gives the reason to leave it open, or `None`.
+
+```python
+from claude_human import brave, unsent
+if unsent.why_keep("1234") is None:      # else "2 pages hold text that was not sent"
+    brave.close_window("1234")
+```
+
+The script in the page returns numbers and never a word of it. A private window always stays, and so does one with a page
+that did not answer, because unknown is not empty.
+
 ## A paper from the person's library
 
 ```bash
