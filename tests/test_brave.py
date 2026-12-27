@@ -728,10 +728,35 @@ def test_the_old_document_still_there_is_still_waited_for(monkeypatch):
         raise AssertionError("the run read the old document as the new one")
     assert tab.ran == []
 
-def test_nothing_is_waited_for_when_the_window_already_holds_that_address(monkeypatch):
-    tab = FakeTab("https://example.org/", {"https://example.org/": "here"}, lag=10**6)
+def test_the_address_a_window_already_holds_is_loaded_again_and_waited_for(monkeypatch):
+    # the browser loads it again, and the old document stood there long enough to answer the caller's
+    # condition, so the script ran on the page from before the load
+    held = "https://example.org/list"
+    tab = FakeTab(held, {held: "here"}, lag=3)
     _one_window(monkeypatch, tab)
-    assert brave.run("https://example.org/", "1", window="7")["result"] == "here"
+    assert brave.run(held, "1", window="7", timeout=5)["result"] == "here"
+    assert tab.ran == [held] and tab.sent is None and tab.mark is None      # it ran in the new document
+
+
+def test_an_address_that_does_not_load_again_is_never_read_from_the_old_page(monkeypatch):
+    held = "https://example.org/list?key=1"
+    tab = FakeTab(held, {held: "old"}, lag=10**6)
+    _one_window(monkeypatch, tab)
+    try:
+        brave.run(held, "1", window="7", timeout=0.01)
+    except TimeoutError as e:
+        assert "to load https://example.org/list again" in str(e) and "key=1" not in str(e)
+    else:
+        raise AssertionError("the run read the document from before the load")
+    assert tab.ran == []
+
+
+def test_a_page_that_takes_no_mark_is_not_waited_for_at_its_own_address(monkeypatch):
+    held = "https://example.org/"
+    tab = FakeTab(held, {held: "here"}, lag=10**6)
+    _one_window(monkeypatch, tab)
+    monkeypatch.setattr(brave, "_mark_document", lambda window, app: None)
+    assert brave.run(held, "1", window="7")["result"] == "here"
 
 
 def test_a_document_that_never_changes_times_out_and_says_what_it_waited_for(monkeypatch):
