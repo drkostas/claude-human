@@ -1,0 +1,1 @@
+`unsent.why_keep(window)` says why a browser window must stay open: text that was typed and not sent, a chosen file, a private window, or a page that did not answer. The script in the page returns numbers only.
