@@ -24,6 +24,12 @@ WORKER = textwrap.dedent("""
     said = Path(sys.argv[1]).read_text().split()          # <version> <what it does>
     class H(BaseHTTPRequestHandler):
         def do_GET(self):
+            if self.path == "/child":                      # what a program sees that this worker starts
+                import subprocess
+                kid = ("import os; fds = [fd for fd in map(int, os.environ['FDS'].split()) if os.path.exists(f'/dev/fd/{fd}')]; "
+                       "print(serving_door.ENV in os.environ, fds)")
+                said[0] = subprocess.run([sys.executable, "-c", "from claude_human import serving_door; " + kid], close_fds=False,
+                                         env={**os.environ, "FDS": FDS}, capture_output=True, text=True).stdout.strip().replace(" ", "_")
             if self.path == "/slow":
                 time.sleep(1.0)
             body = f"{said[0]} {os.getpid()}".encode()
@@ -31,6 +37,7 @@ WORKER = textwrap.dedent("""
         def log_message(self, *a): pass
     class S(serving.DrainingMixin, ThreadingHTTPServer):
         daemon_threads = True
+    FDS = " ".join(str(fd) for fd in serving_door._given().values())
     if said[1] == "breaks":
         sys.exit(3)
     if said[1] == "works-on":                              # work in the background that a stop does not end
@@ -171,6 +178,11 @@ def test_a_replaced_worker_may_finish_its_work_in_the_time_it_has(tmp_path, door
     _until(lambda: not _alive(pid))
     assert (tmp_path / "version.done").exists() is done
     assert ("so it was killed" in d.log()) is not done
+
+
+def test_a_program_the_worker_starts_gets_neither_the_word_nor_the_sockets(door):
+    said = urllib.request.urlopen(f"http://127.0.0.1:{door().port}/child", timeout=30).read().decode()
+    assert said.split()[0] == "False_[]"
 
 
 def test_a_second_signal_while_a_worker_starts_brings_the_newest_code(door):

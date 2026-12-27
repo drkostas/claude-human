@@ -74,6 +74,7 @@ def server(cls, address: tuple[str, int], handler, *, env: Optional[Mapping[str,
             request.setblocking(True)
             return request, client
 
+    os.set_inheritable(fd, False)                    # a program the worker starts must not hold the address
     made = OnTheDoor(address, handler, bind_and_activate=False)
     made.socket.close()
     made.socket = socket.socket(fileno=fd)
@@ -84,8 +85,14 @@ def server(cls, address: tuple[str, int], handler, *, env: Optional[Mapping[str,
 
 
 def ready(*, env: Optional[Mapping[str, str]] = None) -> bool:
-    """Tell the keeper that this worker answers now, and stop this process when the keeper is gone. False without a keeper."""
+    """Tell the keeper that this worker answers now, and stop this process when the keeper is gone. False without a keeper.
+    Call it when every `server` is made: what the keeper gave is this process's alone, so it leaves the environment here."""
     given = _given(env)
+    if env is None:
+        os.environ.pop(ENV, None)
+    for fd in given.values():
+        with contextlib.suppress(OSError):
+            os.set_inheritable(fd, False)
     if "ready" not in given:
         return False
 
