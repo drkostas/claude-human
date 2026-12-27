@@ -18,6 +18,7 @@ Load it whenever one of these comes up.
 - Handing one window to the person's phone through the station, so they can do a step themselves.
 - Delivering ntfy notifications to an Android phone that the OS does not stop (with @drkostas/expo-ntfy).
 - Sending a notification to a person from Python or the command line with `claude_human.notify`.
+- Telling a person that the machine which sends the messages has itself stopped, from a second machine, with `claude_human.outside_watch`.
 - Writing a scheduled watcher that tells a person or wakes a running Claude chat when a condition changes.
 - Opening a task for a person with `claude_human.tasks`, asked once and closed only when a check says it is done, and reading those tasks from a phone app with @drkostas/claude-human-client.
 - Retiring a macOS app so that nothing starts it again, and undoing that retire step by step with `claude_human.retire`.
@@ -572,6 +573,15 @@ echo "long text" | claude-human notify --url https://ntfy.example.org/alerts --f
 - A test run must never reach a person. Set `CLAUDE_HUMAN_NOTIFY_HOLD=1` in the test environment, or pass `hold="test run"`, and every send answers `held` without a request. A program that adds its own rules (quiet hours, muted categories, a daily budget) applies them before it calls `notify`, in one place.
 - `poll` turns days into hours, because ntfy reads `since` as a Go duration and answers `7d` with a 400.
 - The priority is a name (`min`, `low`, `default`, `high`, `max`, `urgent`) or a number from 1 to 5.
+
+## Telling a person that the machine itself has stopped
+
+`claude_human.outside_watch` runs on a second machine that is always on. It asks the first one every minute and sends one message after five silent minutes and one when it is back. `python3 -m claude_human.outside_watch --help` and the module's own text hold the config.
+
+- Give it an ntfy server on its own machine. A message that goes through the machine that has stopped never arrives.
+- Write the end of a planned restart into the `planned` file before the restart, and the person hears about it only when it takes longer.
+- `internet` must name addresses that do not depend on the watched machine (its DNS server, for example, does when the machine serves DNS). Otherwise an outage of the machine reads as an outage of the internet and nothing is said.
+- Try it with `answers` pointed at an address where nothing listens and a short `after_s`, and see the message arrive on the phone, before anybody relies on it.
 
 ## Watching a condition, then telling someone
 

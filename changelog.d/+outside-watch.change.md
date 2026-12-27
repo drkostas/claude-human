@@ -1,0 +1,1 @@
+`claude_human.outside_watch` runs on a second machine and tells a person when the machine that sends their messages has stopped answering, and when it is back. It stays silent during a restart that was announced to it, and while it has no internet itself.
