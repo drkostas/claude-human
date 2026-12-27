@@ -1,0 +1,1 @@
+`brave.run` waits for the new page when a reused window is sent to the address it already holds. The browser loads that page again, and the old document could answer the caller's condition first, so the script ran on the page from before the load. A page that lets no script in is still not waited for.
