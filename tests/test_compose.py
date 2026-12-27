@@ -5,7 +5,7 @@ import subprocess
 
 import pytest
 
-from claude_human import compose
+from claude_human import brave, compose
 
 SPEC = {"box": "#box", "send": "#send", "addressee": "document.title", "sent": "window.done"}
 
@@ -150,3 +150,59 @@ def test_a_box_inside_a_web_component_tells_the_component_of_the_text_and_of_the
     r = subprocess.run(["node", "-e", page], capture_output=True, text=True, timeout=30)
     assert r.returncode == 0, r.stderr
     assert json.loads(r.stdout) == {"staged": {"typed": "Hi", "addressee": "Ada"}, "left": "", "outside": ["input:Hi", "input:"]}
+
+
+def test_a_send_button_may_be_named_by_an_expression_and_one_of_the_two_is_needed():
+    spec = {k: v for k, v in SPEC.items() if k != "send"}
+    with pytest.raises(ValueError, match="send"):
+        compose.stage("x", spec, "Hi", run=Page())
+    assert compose.stage("x", {**spec, "send_js": "find()"}, "Hi", run=Page()).text == "Hi"
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node to run the page scripts")
+@pytest.mark.parametrize("spec, button, want", [
+    ({"send": "#send"}, {}, {"clicked": True}),
+    ({"send_js": "document.byWords('Send')"}, {}, {"clicked": True}),
+    ({"send_js": "document.byWords('Post')"}, {}, {"error": "no box or send button"}),
+    ({"send": "#send"}, {"disabled": True}, {"error": "the send button is switched off"}),
+    ({"send_js": "document.byWords('Send')"}, {"aria": "true"}, {"error": "the send button is switched off"}),
+    ({"send_js": "document.byWords('Send')"}, {"aria": "false"}, {"clicked": True}),
+])
+def test_only_a_button_that_is_there_and_on_is_pressed(spec, button, want):
+    page = """
+    const b = BUTTON; let pressed = 0;
+    const send = {disabled: !!b.disabled, getAttribute: k => (k === 'aria-disabled' && b.aria) || null, click() { pressed++; }};
+    global.document = {title: 'Ada', querySelector: s => ({'#box': {value: 'Hi'}, '#send': send})[s] || null,
+      byWords: w => (w === 'Send' ? send : null)};
+    new (async function(){}).constructor(CODE)().then(r => console.log(JSON.stringify({r: JSON.parse(r), pressed})));
+    """
+    full = {**{k: v for k, v in SPEC.items() if k != "send"}, **spec}
+    code = compose.submit_script(full, compose.Staged("Ada", "Hi"))
+    r = subprocess.run(["node", "-e", page.replace("BUTTON", json.dumps(button)).replace("CODE", json.dumps(code))],
+                       capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stderr
+    assert json.loads(r.stdout) == {"r": want, "pressed": 1 if want.get("clicked") else 0}
+
+
+@pytest.mark.parametrize("answer", [TimeoutError("no answer"), RuntimeError("the page was replaced"), {"result": ""},
+                                    {"result": "[]"}])
+def test_a_submit_whose_answer_is_lost_is_unsure_and_never_called_not_sent(answer):
+    # the click and the answer are one script, so an answer that did not come back says nothing of the click
+    def run(part, code, **kw):
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+    with pytest.raises(compose.Unsure, match="may have been pressed"):
+        compose.submit("x", SPEC, compose.Staged("Ada Example", "Hello"), run=run)
+
+
+@pytest.mark.parametrize("answer", [LookupError("0 open tabs"), brave.Refused("a payment page"),
+                                    {"result": '{"error": "no box or send button"}'}])
+def test_a_submit_that_never_pressed_says_so(answer):
+    def run(part, code, **kw):
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+    with pytest.raises((LookupError, brave.Refused, RuntimeError)) as e:
+        compose.submit("x", SPEC, compose.Staged("Ada Example", "Hello"), run=run)
+    assert not isinstance(e.value, compose.Unsure)

@@ -863,6 +863,39 @@ def test_run_in_tab_runs_in_the_one_matching_tab_and_loads_nothing(monkeypatch):
                    for c in b.calls), b.calls
 
 
+def _says_where(monkeypatch, b):
+    """The browser of _browser, which also answers where a tab is."""
+    def osa(script, timeout=30, *, env=None):
+        m = re.search(r'execute \(tab id (\d+) of window id (\d+)\) javascript "location\.href"', script)
+        if not m:
+            return b(script, timeout)
+        at = next((t[2] for t in b.tabs if (t[1], t[0]) == m.groups()), "")
+        return 0, at
+    monkeypatch.setattr(brave, "osa", osa)
+    return b
+
+
+def test_a_known_tab_is_the_one_even_when_another_is_open_at_the_same_address(monkeypatch):
+    twin = ("30", "301", "https://forms.example.org/apply#part-3", "the same form, open twice")
+    b = _says_where(monkeypatch, _browser(monkeypatch, extra=[twin]))
+    with pytest.raises(LookupError, match="2 open tabs"):
+        brave.run_in_tab("forms.example.org/apply", "document.title")
+    out = brave.run_in_tab("forms.example.org/apply", "document.title", window="30", tab="301")
+    assert out["result"] == "the same form, open twice" and out["tab"] == "301"
+    assert [t for t, _js in b.ran] == ["301"]
+    assert b.steps == ["pay check", "guard", "script", "off"], b.steps
+
+
+def test_a_known_tab_that_went_elsewhere_or_is_gone_runs_nothing(monkeypatch):
+    b = _says_where(monkeypatch, _browser(monkeypatch))
+    for part, window, tab in (("forms.example.org", "10", "102"), ("forms.example.org", "20", "999"), ("", "20", "201")):
+        with pytest.raises(LookupError):
+            brave.run_in_tab(part, "1", window=window, tab=tab)
+    with pytest.raises(ValueError, match="both"):
+        brave.run_in_tab("forms.example.org", "1", window="20")
+    assert b.ran == [] and b.steps == []
+
+
 def test_run_in_tab_refuses_no_match_and_several_before_running(monkeypatch):
     b = _browser(monkeypatch)
     for part, n in (("nowhere.example.org", 0), ("example.org", 3)):
