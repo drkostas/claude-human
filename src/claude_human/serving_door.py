@@ -45,6 +45,9 @@ ENV = "CLAUDE_HUMAN_SERVING_DOOR"
 READY_S = 180.0
 #: how long a worker may take to end after SIGTERM before it is killed. Longer than its own drain
 STOP_S = 20.0
+#: how long a worker may take once another one answers in its place. Nobody waits for it any more, so work it began in the
+#: background may finish
+LEAVE_S = 600.0
 #: a worker that lasted this long had started well, so its next start does not wait
 LASTED_S = 30.0
 RETRY_S = (0.0, 1.0, 2.0, 5.0, 10.0, 30.0)
@@ -116,7 +119,7 @@ class _Worker:
         finally:
             os.close(says)
             os.close(life)
-        self.started, self.kill_at, self.mute = time.monotonic(), None, False
+        self.started, self.kill_at, self.within, self.mute = time.monotonic(), None, 0.0, False
 
     def is_ready(self) -> bool:
         if self.mute or not select.select([self.said], [], [], 0)[0]:
@@ -126,10 +129,12 @@ class _Worker:
         return said == b"1"
 
     def stop(self, within: float) -> None:
+        """Ask it to end, once. Asked again with less time, it only gets less."""
+        end = time.monotonic() + within
         if self.kill_at is None:
-            self.kill_at = time.monotonic() + within
             with contextlib.suppress(OSError):
                 self.process.send_signal(signal.SIGTERM)
+        self.within, self.kill_at = (within, end) if self.kill_at is None or end < self.kill_at else (self.within, self.kill_at)
 
     def forget(self) -> None:
         for fd in (self.said, self.life):
@@ -141,9 +146,10 @@ class Keeper:
     """Holds the sockets and keeps one worker answering on them (this module's own words)."""
 
     def __init__(self, command: Sequence[str], addresses: Sequence[tuple[str, int]], *, name: str = "server",
-                 ready_s: float = READY_S, stop_s: float = STOP_S, retry_s: Sequence[float] = RETRY_S,
+                 ready_s: float = READY_S, stop_s: float = STOP_S, leave_s: float = LEAVE_S, retry_s: Sequence[float] = RETRY_S,
                  env: Optional[Mapping[str, str]] = None, log: Optional[Callable[[str], None]] = None):
         self.command, self.name, self.ready_s, self.stop_s, self.retry_s = list(command), name, ready_s, stop_s, tuple(retry_s)
+        self.leave_s = leave_s
         self.env = dict(os.environ if env is None else env)
         self._say = log or (lambda m: print(m, flush=True))
         self.doors = {}
@@ -178,9 +184,9 @@ class Keeper:
             while not self.stopping:
                 self.look()
                 self._wait()
-            for w in filter(None, (self.current, self.coming)):
+            self.leaving += filter(None, (self.current, self.coming))
+            for w in self.leaving:
                 w.stop(self.stop_s)
-                self.leaving.append(w)
             self.current = self.coming = None
             while self.leaving:
                 self._leavers()
@@ -208,7 +214,7 @@ class Keeper:
     def _leavers(self) -> None:
         for w in list(self.leaving):
             if w.process.poll() is None and time.monotonic() >= w.kill_at:
-                self.log(f"a worker was still there {self.stop_s:g} s after it was told to stop, so it was killed")
+                self.log(f"a worker was still there {w.within:g} s after it was told to stop, so it was killed")
                 w.process.kill()
                 w.process.wait()
             if w.process.poll() is not None:
@@ -241,7 +247,7 @@ class Keeper:
             if self.coming.is_ready():
                 before, self.current, self.coming, self.failed = self.current, self.coming, None, 0
                 if before:
-                    before.stop(self.stop_s)
+                    before.stop(self.leave_s)
                     self.leaving.append(before)
                 self.log("reloaded" if before else "ready")
             elif self._ended(self.coming):
@@ -278,9 +284,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--name", default="server", help="the word in brackets its log lines begin with")
     ap.add_argument("--ready-within", type=float, default=READY_S, metavar="S", help="give a new worker up after so many seconds")
     ap.add_argument("--stop-within", type=float, default=STOP_S, metavar="S", help="kill a worker that takes longer to stop")
+    ap.add_argument("--leave-within", type=float, default=LEAVE_S, metavar="S", help="the same for one that was replaced")
     ap.add_argument("command", nargs="+", help="the server, after --")
     a = ap.parse_args(argv)
-    return Keeper(a.command, a.listen, name=a.name, ready_s=a.ready_within, stop_s=a.stop_within).run()
+    return Keeper(a.command, a.listen, name=a.name, ready_s=a.ready_within, stop_s=a.stop_within, leave_s=a.leave_within).run()
 
 
 if __name__ == "__main__":

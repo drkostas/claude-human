@@ -33,6 +33,13 @@ WORKER = textwrap.dedent("""
         daemon_threads = True
     if said[1] == "breaks":
         sys.exit(3)
+    if said[1] == "works-on":                              # work in the background that a stop does not end
+        import threading
+        def work():
+            while not Path(sys.argv[1] + ".may-end").exists():
+                time.sleep(0.05)
+            Path(sys.argv[1] + ".done").write_text("x")
+        threading.Thread(target=work).start()
     if said[1] == "slow-start":
         time.sleep(0.8)
     srv = serving_door.server(S, ("127.0.0.1", int(sys.argv[2])), H)
@@ -54,10 +61,10 @@ def _until(what, seconds=60.0):
 
 
 class Door:
-    def __init__(self, tmp: Path, *more: str):
+    def __init__(self, tmp: Path, *more: str, first: str = "well"):
         self.version, self.logfile = tmp / "version", tmp / "log"
         (tmp / "worker.py").write_text(WORKER)
-        self.does("one", "well")
+        self.does("one", first)
         import socket
         with socket.create_server(("127.0.0.1", 0)) as s:
             self.port = s.getsockname()[1]
@@ -85,8 +92,8 @@ class Door:
 def door(tmp_path):
     made = []
 
-    def make(*more: str) -> Door:
-        made.append(Door(tmp_path, *more))
+    def make(*more: str, first: str = "well") -> Door:
+        made.append(Door(tmp_path, *more, first=first))
         _until(lambda: "[t] ready" in made[-1].log())
         return made[-1]
     yield make
@@ -150,6 +157,20 @@ def test_a_new_version_that_does_not_start_leaves_the_old_one_in_place(door, how
     d.reload()
     _until(lambda: "[t] reloaded" in d.log())
     _until(lambda: d.get()[0] == "three")
+
+
+@pytest.mark.parametrize("leave, done", [("60", True), ("1", False)])
+def test_a_replaced_worker_may_finish_its_work_in_the_time_it_has(tmp_path, door, leave, done):
+    d = door("--leave-within", leave, first="works-on")
+    pid = d.get()[1]
+    d.does("two", "well")
+    d.reload()
+    _until(lambda: "[t] reloaded" in d.log())
+    if done:
+        (tmp_path / "version.may-end").touch()
+    _until(lambda: not _alive(pid))
+    assert (tmp_path / "version.done").exists() is done
+    assert ("so it was killed" in d.log()) is not done
 
 
 def test_a_second_signal_while_a_worker_starts_brings_the_newest_code(door):
