@@ -1,0 +1,1 @@
+`capture(max_width=0)` keeps the picture's own size on the fallback path too. When sckshot failed, the older capture path read a width of 0 as a limit and returned an empty picture, while sckshot reads it as no limit.
