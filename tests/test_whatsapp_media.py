@@ -20,6 +20,8 @@ globalThis.IDBKeyRange = { bound: (l, u) => ({ lower: l, upper: u }) };
 function objectStore() {
   return {
     get(k) { const r = {}; later(r, STORE.get(k)); return r; },
+    getAllKeys(range) { const r = {}; window.__ranges = (window.__ranges || 0) + 1;
+      later(r, [...STORE.keys()].sort().filter(k => k >= range.lower && k <= range.upper)); return r; },
     openCursor(range) {
       const r = {}; const keys = [...STORE.keys()].sort().filter(k => k >= range.lower && k <= range.upper);
       let i = 0;
@@ -305,6 +307,45 @@ def test_a_list_refuses_a_bad_chat_or_window_before_any_script():
         with pytest.raises(ValueError):
             wm.list_js("0123abcd", chat, since, until)
     assert wm.listed(lambda script: None, ONE, 0, 9)["why"] == "no_answer"
+
+
+def _put(tab, key):
+    tab("put(" + json.dumps(key) + ",{type:'chat',t:1})")
+
+
+def test_the_store_says_which_messages_the_account_wrote(tab):
+    a, b, c = "3EB0RRRRRRRRRRRRRRRR41", "3EB0RRRRRRRRRRRRRRRR42", "3EB0RRRRRRRRRRRRRRRR43"
+    _put(tab, f"true_{GROUP}@g.us_{a}_15550000009@lid")
+    _put(tab, f"false_{GROUP}@g.us_{b}_15550000002@lid")
+    _put(tab, f"true_{ONE}@c.us_{c}")
+    assert wm.wrote(tab, GROUP, [a, b, c, a], step_s=0.01) == {"ok": True, "mine": {a: True, b: False}}
+    assert wm.wrote(tab, ONE, [c], step_s=0.01) == {"ok": True, "mine": {c: True}}
+    assert tab("String(Object.keys(window.__waMedia).length)") == "0"
+
+
+def test_a_longer_id_that_begins_the_same_is_another_message(tab):
+    short = "3EB0SSSSSSSS"
+    _put(tab, f"true_{ONE}@c.us_{short}44")
+    assert wm.wrote(tab, ONE, [short], step_s=0.01) == {"ok": True, "mine": {}}
+
+
+def test_an_id_the_store_holds_on_both_sides_is_unknown(tab):
+    a = "3EB0TTTTTTTTTTTTTTTT45"
+    _put(tab, f"true_{ONE}@c.us_{a}")
+    _put(tab, f"false_{ONE}@lid_{a}")
+    assert wm.wrote(tab, ONE, [a], step_s=0.01) == {"ok": True, "mine": {}}
+
+
+def test_who_wrote_is_never_guessed_without_a_store_or_an_answer(tab):
+    tab("noStore()")
+    assert wm.wrote(tab, ONE, ["3EB0UUUUUUUU46"], step_s=0.01)["why"] == "no_store"
+    assert wm.wrote(lambda script: None, ONE, ["3EB0UUUUUUUU46"])["why"] == "no_answer"
+    for chat, ids in ((f"{ONE}@c.us", ["3EB0UUUUUUUU46"]), (ONE, []), (ONE, ["a_b_c_d_e"]), (ONE, [None]),
+                      (ONE, [f"3EB0UUUUUU{n:04d}" for n in range(wm.WROTE_MAX + 1)])):
+        with pytest.raises(ValueError):
+            wm.wrote_js("0123abcd", chat, ids)
+    for word in ("click", "dispatchEvent", "focus(", "#main", ".get(", "openCursor", "fetch("):
+        assert word not in wm.wrote_js("0123abcd", ONE, ["3EB0UUUUUUUU46"])
 
 
 def test_a_file_name_fetch_says_the_message_id_too(tab):
