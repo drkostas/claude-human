@@ -152,6 +152,27 @@ def test_one_window_at_a_corner_is_matched_and_a_shared_corner_needs_the_name():
     assert brave.match_by_origin((58, 33), YW, name="Docs") == 2
 
 
+def _at_one_corner(*titles):
+    return [{"id": i, "app": "Brave Browser", "title": t, "frame": {"x": 58, "y": 33}} for i, t in enumerate(titles, 1)]
+
+
+def test_a_title_that_ends_with_the_profile_s_name_is_still_the_window_s():
+    both = _at_one_corner("Claude - Brave - Work", "Messenger - Brave - Work")
+    assert brave.match_by_origin((58, 33), both, name="Claude") == 1
+    assert brave.match_by_origin((58, 33), both, name="Messenger") == 2
+    items = [{"origin": (58, 33), "name": "Claude", "w": "a"}, {"origin": (58, 33), "name": "Messenger", "w": "b"}]
+    assert {k: v["w"] for k, v in brave.join_by_origin(items, both).items()} == {1: "a", 2: "b"}
+
+
+def test_a_title_that_only_looks_like_the_window_s_is_never_taken():
+    # the same name in two profiles is two windows, so neither is guessed
+    twins = _at_one_corner("Claude - Brave - Work", "Claude - Brave - Personal")
+    assert brave.match_by_origin((58, 33), twins, name="Claude") is None
+    # a longer name that begins alike, and a page whose own title carries the browser's words
+    near = _at_one_corner("Claude Code - Brave - Work", "Claude - Brave - review - Brave")
+    assert brave.match_by_origin((58, 33), near, name="Claude") is None
+
+
 def test_the_join_eliminates_the_last_pair_at_a_corner():
     items = [{"origin": (58, 33), "name": "Inbox", "w": "a"}, {"origin": (58, 33), "name": "?", "w": "b"},
              {"origin": (100, 100), "name": "", "w": "c"}]

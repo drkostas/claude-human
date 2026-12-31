@@ -742,24 +742,36 @@ def window_origin(window: str, app: str = APP, *,
 
 
 def window_name(window: str, app: str = APP, *, env: Mapping[str, str] | None = None) -> str | None:
-    """The browser's name for its window (its active tab's title); yabai shows "<name> - Brave"."""
+    """The browser's name for its window (its active tab's title); yabai shows "<name> - Brave", and
+    "<name> - Brave - <profile>" when the browser has more than one profile."""
     if not str(window).isdigit():
         return None
     rc, out = osa(f'tell application "{app}" to get name of window id {window}', 10, env=env)
     return out if rc == 0 else None
 
 
+def _titled(title: str, name: str) -> bool:
+    """Pure. Whether a listed window title is the browser's window `name`. A browser with more than one profile
+    adds the profile's name at the end ("<name> - Brave - <profile>"). A name of 12 letters or more also counts
+    by its beginning, since a listing can cut a long title."""
+    if title in (name, f"{name} - Brave") or (len(name) >= 12 and title.startswith(name[:40])):
+        return True
+    start, mark, profile = title.rpartition(" - Brave - ")
+    # a page can carry these words in its own title, and then its window ends with "- Brave" after them
+    return bool(mark) and start == name and bool(profile.strip()) and not profile.endswith(" - Brave")
+
+
 def match_by_origin(origin: tuple[float, float], yabai_windows: list[dict], app: str = APP,
                     name: str | None = None) -> int | None:
     """Pure. The one yabai window of `app` at that corner, or None. When several share the corner
     (every window filled to the screen does), the window's own name tells them apart: yabai titles a
-    Brave window "<name> - Brave". Still several, or none: None, never a guess."""
+    Brave window "<name> - Brave", with the profile's name after it when the browser has several (_titled).
+    Still several, or none: None, never a guess."""
     hits = [w for w in yabai_windows if w.get("app") == app
             and round(w["frame"]["x"]) == round(origin[0])
             and round(w["frame"]["y"]) == round(origin[1])]
     if len(hits) > 1 and name:
-        hits = [w for w in hits if (w.get("title") or "") in (name, f"{name} - Brave")
-                or (len(name) >= 12 and (w.get("title") or "").startswith(name[:40]))]
+        hits = [w for w in hits if _titled(w.get("title") or "", name)]
     return hits[0]["id"] if len(hits) == 1 else None
 
 
