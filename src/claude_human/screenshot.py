@@ -678,9 +678,11 @@ def _grab_legacy(wid: int | None):
 
 
 def _downscale(img, max_w: int):
+    """The image no wider than ``max_w``, keeping its aspect ratio. A ``max_w`` of 0 or less keeps
+    the image's own size, as sckshot's ``--max-width 0`` does, so both capture paths read it alike."""
     q = _quartz()
     w, h = q.CGImageGetWidth(img), q.CGImageGetHeight(img)
-    if w <= max_w:
+    if max_w <= 0 or w <= max_w:
         return img, w, h
     scale = max_w / float(w)
     nw, nh = int(w * scale), int(h * scale)

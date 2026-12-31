@@ -355,3 +355,40 @@ def test_windows_elsewhere_counts_ordinary_windows_on_other_desktops(monkeypatch
 
     monkeypatch.setattr(s, "_quartz", lambda: Empty)
     assert s.windows_elsewhere() == 0
+
+
+class _Sized:
+    """A stand-in for Quartz that knows one image's size and records any scaled context."""
+
+    def __init__(self, w, h):
+        self.size = (w, h)
+        self.contexts = []
+
+    def CGImageGetWidth(self, img):
+        return self.size[0]
+
+    def CGImageGetHeight(self, img):
+        return self.size[1]
+
+    def CGBitmapContextCreate(self, data, w, h, *rest):
+        self.contexts.append((w, h))
+        return ("ctx", w, h)
+
+    def __getattr__(self, name):
+        return lambda *a, **k: ("scaled",) if name == "CGBitmapContextCreateImage" else None
+
+
+def test_downscale_with_no_width_limit_keeps_the_size(monkeypatch):
+    Q = _Sized(2880, 1800)
+    monkeypatch.setattr(s, "_quartz", lambda: Q)
+    assert s._downscale("img", 0) == ("img", 2880, 1800)
+    assert s._downscale("img", -1) == ("img", 2880, 1800)
+    assert Q.contexts == []
+
+
+def test_downscale_still_scales_to_a_positive_width(monkeypatch):
+    Q = _Sized(2880, 1800)
+    monkeypatch.setattr(s, "_quartz", lambda: Q)
+    _img, w, h = s._downscale("img", 1100)
+    assert (w, h) == (1100, 687) and Q.contexts == [(1100, 687)]
+    assert s._downscale("img", 2880) == ("img", 2880, 1800)
