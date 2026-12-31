@@ -1,0 +1,1 @@
+A browser window is found by its name again when the browser has more than one profile and adds the profile's name to each title ("Inbox - Brave - Work"). Before, two such windows at one corner of the screen could not be told apart when their names were short.
