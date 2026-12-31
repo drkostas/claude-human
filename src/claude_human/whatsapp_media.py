@@ -32,6 +32,9 @@ the message's id.
 time window, each with its id, type, file name and time, so a caller can show which messages have a file and
 then ask for one by its id.
 
+`wrote(js, chat, ids)` says which messages the account itself wrote. Newer pages give a message only a bare id, which
+says nothing of who sent it, while the name of its record in the store still does.
+
 Nothing here sends, opens a chat, marks a message read or presses anything.
 """
 from __future__ import annotations
@@ -65,6 +68,9 @@ SENT_SPAN_MAX = 86400
 #: the most messages `listed` names, the newest of the window
 LISTED_MAX = 200
 
+#: the most messages `wrote` is asked about at once
+WROTE_MAX = 200
+
 #: the bytes one chunk call returns as base64, the size page_file reads with (a browser's automation answers in one string)
 CHUNK = page_file.CHUNK
 
@@ -90,6 +96,12 @@ _CHAT = re.compile(r"^[0-9A-Za-z.:-]{3,64}$")
 _MESSAGE_ID = re.compile(r"^[0-9A-Za-z]{8,64}$")
 _TOKEN = re.compile(r"^[0-9a-f]{8,32}$")
 
+#: opens the message store as `db`, or ends with no_store. A store that is not there is never created
+_OPEN = r""" var db=await new Promise(function(ok,no){var q=indexedDB.open('model-storage');var fresh=false;
+  q.onupgradeneeded=function(){fresh=true;q.transaction.abort()};q.onsuccess=function(){ok(q.result)};q.onerror=function(){no(fresh?null:q.error)}}).catch(function(){return null});
+ if(!db||!db.objectStoreNames.contains('message')){if(db)db.close();fail('no_store');return}
+"""
+
 _START = r"""(function(){var T=__WA_TOKEN__,CHAT=__WA_CHAT__,ID=__WA_ID__,NAME=__WA_NAME__,SENT=__WA_SENT__,LIST=__WA_LIST__,MAX=__WA_MAX__,SV=__WA_SERVERS__,INFO=__WA_INFO__,HOST=__WA_HOST__;
 var W=window.__waMedia=window.__waMedia||{};W[T]={state:'running'};
 function b64(s){var b=atob(s);var u=new Uint8Array(b.length);for(var i=0;i<b.length;i++)u[i]=b.charCodeAt(i);return u}
@@ -99,10 +111,7 @@ function fail(w,more){W[T]=Object.assign({state:'failed',why:w},more||{})}
 function each(st,range,f){return new Promise(function(ok,no){var c=st.openCursor(range);
  c.onsuccess=function(){var cur=c.result;if(!cur){ok();return}f(String(cur.key),cur.value);cur.continue()};c.onerror=function(){no(c.error)}})}
 (async function(){try{
- var db=await new Promise(function(ok,no){var q=indexedDB.open('model-storage');var fresh=false;
-  q.onupgradeneeded=function(){fresh=true;q.transaction.abort()};q.onsuccess=function(){ok(q.result)};q.onerror=function(){no(fresh?null:q.error)}}).catch(function(){return null});
- if(!db||!db.objectStoreNames.contains('message')){if(db)db.close();fail('no_store');return}
- function st(){return db.transaction('message','readonly').objectStore('message')}var hits=[];
+""" + _OPEN + r""" function st(){return db.transaction('message','readonly').objectStore('message')}var hits=[];
  for(var f=0;f<2;f++){for(var s=0;s<SV.length;s++){var pre=(f?'true':'false')+'_'+CHAT+'@'+SV[s]+'_';
   if(ID){var exact=await req(st().get(pre+ID));if(exact)hits.push({k:pre+ID,v:exact});
    await each(st(),IDBKeyRange.bound(pre+ID+'_',pre+ID+'_￿'),function(k,v){hits.push({k:k,v:v})})}
@@ -139,6 +148,21 @@ function each(st,range,f){return new Promise(function(ok,no){var c=st.openCursor
  var plain=new Uint8Array(await crypto.subtle.decrypt({name:'AES-CBC',iv:iv},ak,body));
  if(!same(new Uint8Array(await crypto.subtle.digest('SHA-256',plain)),b64(rec.filehash))){fail('plain_hash',{meta:meta});return}
  W[T]={state:'ready',meta:meta,length:plain.length,data:plain};
+}catch(e){fail('script',{error:String(e&&e.name||e).slice(0,80)})}})();
+return JSON.stringify({started:true});})()"""
+
+_WROTE = r"""(function(){var T=__WA_TOKEN__,CHAT=__WA_CHAT__,IDS=__WA_IDS__,SV=__WA_SERVERS__;
+var W=window.__waMedia=window.__waMedia||{};W[T]={state:'running'};
+function fail(w,more){W[T]=Object.assign({state:'failed',why:w},more||{})}
+(async function(){try{
+""" + _OPEN + r""" var st=db.transaction('message','readonly').objectStore('message'),asked=[],mine={},both={};
+ function keys(id,own,pre){return new Promise(function(ok,no){var r=st.getAllKeys(IDBKeyRange.bound(pre+id,pre+id+'_\uffff'));
+  r.onsuccess=function(){r.result.forEach(function(k){k=String(k);if(k!==pre+id&&k.indexOf(pre+id+'_')!==0)return;
+   if(id in mine&&mine[id]!==own)both[id]=1;mine[id]=own});ok()};r.onerror=function(){no(r.error)}})}
+ IDS.forEach(function(id){SV.forEach(function(s){[true,false].forEach(function(own){
+  asked.push(keys(id,own,own+'_'+CHAT+'@'+s+'_'))})})});
+ await Promise.all(asked);db.close();for(var id in both)delete mine[id];
+ W[T]={state:'ready',mine:mine};
 }catch(e){fail('script',{error:String(e&&e.name||e).slice(0,80)})}})();
 return JSON.stringify({started:true});})()"""
 
@@ -202,6 +226,17 @@ def list_js(token: str, chat: str, since: int, until: int, *, limit: int = LISTE
     any width), the newest `limit` of them. It reads WhatsApp Web's own records and downloads nothing."""
     _chat(chat)
     return _started(token, chat, window=_sent((since, until), None), limit=max(1, min(int(limit), LISTED_MAX)))
+
+
+def wrote_js(token: str, chat: str, ids) -> str:
+    """The script that says which of the messages `ids` in one chat this account wrote. It reads the names of WhatsApp
+    Web's records and never a record itself, so no word of a message is touched."""
+    _chat(chat)
+    ids = list(dict.fromkeys(ids))
+    if not 0 < len(ids) <= WROTE_MAX or not all(isinstance(i, str) and _MESSAGE_ID.match(i) for i in ids):
+        raise ValueError(f"name 1 to {WROTE_MAX} messages, each by its id of 8 to 64 letters and digits")
+    return _fill(_WROTE, {"__WA_TOKEN__": _token(token), "__WA_CHAT__": json.dumps(chat), "__WA_IDS__": json.dumps(ids),
+                          "__WA_SERVERS__": json.dumps(list(SERVERS))})
 
 
 def _chat(chat: str) -> None:
@@ -277,6 +312,27 @@ def listed(js, chat: str, since: int, until: int, *, limit: int = LISTED_MAX, wa
         if got.get("state") != "ready":
             return _failed(got)
         return {"ok": True, "files": got.get("files") or [], "found": int(got.get("found") or 0)}
+    finally:
+        js(clear_js(token))
+
+
+def wrote(js, chat: str, ids, *, wait_s: float = 10.0, step_s: float = 0.25, sleep=time.sleep,
+          clock=time.monotonic) -> dict:
+    """Which of the messages `ids` in one chat this account wrote, through `js` as `fetch` takes it.
+
+    {"ok": True, "mine": {id: True or False}} or {"ok": False, "why", "said"}. The answer comes from the name WhatsApp
+    Web gives each record, which begins with whether the account sent it, and never from a sender's name. A message
+    the tab holds no record of is left out of `mine`, so a missing id means unknown and never "somebody else"."""
+    token = secrets.token_hex(8)
+    started = load(js(wrote_js(token, chat, ids)))
+    if not (started or {}).get("started"):
+        return {"ok": False, "why": "no_answer", "said": WHY["no_answer"]}
+    try:
+        got = _result(js, token, wait_s, step_s, sleep, clock)
+        if got.get("state") != "ready":
+            return _failed(got)
+        mine = got.get("mine") if isinstance(got.get("mine"), dict) else {}
+        return {"ok": True, "mine": {k: v for k, v in mine.items() if isinstance(v, bool)}}
     finally:
         js(clear_js(token))
 
