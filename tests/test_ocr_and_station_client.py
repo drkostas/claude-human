@@ -228,3 +228,70 @@ def test_click_words_writes_no_picture_to_disk(monkeypatch):
 
 def test_lines_of_something_unreadable_in_memory_is_none():
     assert ocr.lines_of(b"not a picture") in (None, [])
+
+
+# --- find_words: the same read and match as click_words, without the click
+
+def test_find_words_counts_the_exact_lines_inside_the_box_and_sends_no_input():
+    other = {"text": "Cancel", "x": 0.60, "y": 0.60, "w": 0.10, "h": 0.04}
+    near = dict(BUTTON, text="Save and Contlnue")
+    longer = dict(BUTTON, text="Save and Continue later")
+    twin = dict(BUTTON, y=0.80)
+    for page, want in (([], {"found": 0, "lines": 0}),
+                       ([other], {"found": 0, "lines": 1}),
+                       ([OUTSIDE, other, BUTTON], {"found": 1, "lines": 2}),
+                       ([OUTSIDE, BUTTON, twin], {"found": 2, "lines": 2}),
+                       ([OUTSIDE], {"found": 0, "lines": 0}),
+                       ([near], {"found": 0, "lines": 1}),
+                       ([longer], {"found": 0, "lines": 1})):
+        inputs, opener = station_stub()
+        got = client.find_words(5, "save and  continue", token="t", within=FRAME, opener=opener, read=reads(page))
+        assert got == want, page
+        assert inputs == [], "looking presses nothing"
+
+
+def test_find_words_asks_only_for_one_full_shot():
+    seen, opener = recorder(b"\xff\xd8jpeg", {"X-Frame-Size": "800x600"})
+    client.find_words(5, "Save and Continue", token="t", within=FRAME, opener=opener, read=reads([BUTTON]))
+    assert [(r.get_method(), r.full_url.split("/")[-1]) for r in seen] == [("GET", "shot?window=5&full=1")]
+
+
+def test_find_words_without_a_picture_or_a_reading_is_none_and_not_zero():
+    def no_shot(req, timeout=None):
+        raise urllib.error.HTTPError(req.full_url, 404, "no", {}, io.BytesIO(b"{}"))
+    unknown = {"found": None, "lines": 0}
+    assert client.find_words(5, "Save", token="t", within=FRAME, opener=no_shot, read=reads()) == unknown
+    inputs, opener = station_stub()
+    assert client.find_words(5, "Save", token="t", within=FRAME, opener=opener, read=reads(None)) == unknown
+    assert inputs == []
+
+
+def test_find_words_and_click_words_agree_on_the_same_picture():
+    twin = dict(BUTTON, y=0.80)
+    for page in ([], [OUTSIDE], [BUTTON], [BUTTON, twin], [dict(BUTTON, text="Save and Contlnue")]):
+        inputs, opener = station_stub()
+        kw = {"token": "t", "within": FRAME, "opener": opener}
+        looked = client.find_words(5, "Save and Continue", read=reads(page), **kw)
+        clicked = client.click_words(5, "Save and Continue", read=reads(page, []), sleep=lambda s: None, **kw)
+        assert looked["found"] == clicked["found"]
+        assert len(inputs) == (1 if looked["found"] == 1 else 0)
+
+
+def test_find_words_writes_nothing_to_disk_and_keeps_the_pictures_text_to_itself(monkeypatch, capfd, caplog):
+    import builtins
+    import os
+    import tempfile
+    caplog.set_level(0)
+    typed = {"text": "a typed value", "x": 0.6, "y": 0.6, "w": 0.2, "h": 0.04}
+
+    def no_files(*a, **k):
+        raise AssertionError("a file was opened")
+    inputs, opener = station_stub()
+    with monkeypatch.context() as m:
+        for where, name in ((tempfile, "mkstemp"), (tempfile, "NamedTemporaryFile"), (builtins, "open"), (os, "open")):
+            m.setattr(where, name, no_files)
+        got = client.find_words(5, "Save and Continue", token="t", within=FRAME, opener=opener,
+                                read=reads([typed, BUTTON]))
+    assert got == {"found": 1, "lines": 2}, "numbers only"
+    out, err = capfd.readouterr()
+    assert "typed value" not in out + err + caplog.text
