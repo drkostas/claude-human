@@ -107,7 +107,7 @@ struct SckShot {
                     size = CGSize(width: disp.width, height: disp.height)
                     filter = SCContentFilter(display: disp, excludingWindows: [])
                 }
-                if maxWidth == 0 {
+                if maxWidth <= 0 {
                     // real pixels: points times the filter's scale (2 on a Retina screen)
                     let scale = Double(filter.pointPixelScale)
                     cfg.width  = max(1, Int((Double(size.width) * scale).rounded()))

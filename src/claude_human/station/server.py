@@ -5,7 +5,7 @@ Routes.
     GET  /view      the page (static, no secret, served no-store)
     GET  /health    {"ok", "locked", "trusted", "windows"} (the window count for a master grant only)
     GET  /windows   every on-screen window (master grant only)
-    GET  /shot      one JPEG frame (?full=1: at the window's own size and a high quality, for reading text)
+    GET  /shot      one JPEG frame (?full=1: in the screen's real pixels, or in points without sckshot)
     GET  /stream    multipart/x-mixed-replace, one JPEG per part
     POST /input     one input message, see ``QuartzInput.do_input``
 
@@ -78,14 +78,16 @@ class _Access:
         self.window = window
 
 
-#: JPEG quality of a full-size shot (``/shot?full=1``), sharp enough to read small text from
+#: JPEG quality of a full-size shot (``/shot?full=1``) from the fallback capture; sckshot always uses 0.7
 FULL_QUALITY = 0.92
 
 
 def full_frame(screen: Any, wid: Optional[int]) -> Any:
-    """A shot of `wid` at the screen's real pixels and a high JPEG quality, for a program that reads
-    text from it; a screen whose ``frame`` takes no size or quality gives its ordinary shot. On a Retina
-    screen those pixels are twice the window's size in points, so take positions as fractions of the picture."""
+    """A shot of `wid` in the screen's real pixels, for a program that reads text from it; a screen whose
+    ``frame`` takes no size or quality gives its ordinary shot. On a Retina screen those pixels are twice
+    the window's size in points. Only sckshot gives them: when it is missing, fails or times out, the
+    fallback gives points, so take positions as fractions of the picture. ``FULL_QUALITY`` applies only to
+    that fallback, because sckshot always writes JPEG at quality 0.7."""
     try:
         return screen.frame(wid, max_width=0, quality=FULL_QUALITY)
     except TypeError:

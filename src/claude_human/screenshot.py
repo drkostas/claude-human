@@ -679,7 +679,8 @@ def _grab_legacy(wid: int | None):
 
 def _downscale(img, max_w: int):
     """The image no wider than ``max_w``, keeping its aspect ratio. A ``max_w`` of 0 or less keeps
-    the image's own size, as sckshot's ``--max-width 0`` does, so both capture paths read it alike."""
+    the image's own size, which here is its size in points (``_grab_legacy``). sckshot's ``--max-width 0``
+    gives the screen's real pixels instead."""
     q = _quartz()
     w, h = q.CGImageGetWidth(img), q.CGImageGetHeight(img)
     if max_w <= 0 or w <= max_w:
@@ -752,8 +753,9 @@ def capture(wid: int | None = None, *, max_width: int = DEFAULT_MAX_WIDTH,
 
     This does not check the lock state. Use ``frame`` for that.
 
-    With ``max_width`` 0 the picture has the screen's real pixels, which on a Retina screen are twice the
-    window's size in points, so take positions as fractions of the picture's size.
+    With ``max_width`` 0 sckshot gives the screen's real pixels, which on a Retina screen are twice the
+    window's size in points. When sckshot is missing, fails or times out, the fallback still gives the
+    size in points, so take positions as fractions of the picture's size.
 
     ⛔ A MENU OF THE WINDOW'S OWN EXTENSION IS IN THE PICTURE. sckshot captures the one
     window, and the menu a System Settings pane opens is a window of the pane's extension process
