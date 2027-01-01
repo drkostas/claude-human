@@ -124,8 +124,9 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--window", type=int, help="CGWindowID to capture")
     g.add_argument("--app", help="capture the largest window of this application")
     s.add_argument("--max-width", type=int, default=0,
-                   help="scale down to this width (0 keeps the real pixels, twice the window's size in points "
-                        "on a Retina screen, so read positions as fractions of the picture)")
+                   help="widest picture to write, in pixels; 0, the default, does not shrink it and writes the "
+                        "screen's real pixels (on a Retina screen 2 for each point, so give a position in "
+                        "the picture as a fraction of its width and height)")
 
     sub.add_parser("state", help="print whether the session is locked and whether a password panel is up")
     sub.add_parser("unattended", help="print whether the Mac comes back to the desktop by itself after a restart: FileVault, automatic login, the stored password")
