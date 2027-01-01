@@ -1,4 +1,5 @@
 """OCR lines picked by words and place, and the station client's requests, without a screen."""
+import http.client
 import io
 import json
 import urllib.error
@@ -264,6 +265,18 @@ def test_find_words_without_a_picture_or_a_reading_is_none_and_not_zero():
     inputs, opener = station_stub()
     assert client.find_words(5, "Save", token="t", within=FRAME, opener=opener, read=reads(None)) == unknown
     assert inputs == []
+
+
+def test_a_shot_cut_off_halfway_is_no_picture():
+    class Cut(Resp):
+        def read(self, *a):
+            raise http.client.IncompleteRead(b"\xff\xd8")
+
+    def opener(req, timeout=None):
+        return Cut(b"", {"X-Frame-Size": "800x600"})
+    assert client.shot(5, token="t", full=True, opener=opener) is None
+    got = client.find_words(5, "Save", token="t", within=FRAME, opener=opener, read=reads())
+    assert got == {"found": None, "lines": 0}
 
 
 def test_find_words_and_click_words_agree_on_the_same_picture():

@@ -20,6 +20,7 @@ could not be asked.
 """
 from __future__ import annotations
 
+import http.client
 import json
 import time
 import urllib.error
@@ -69,7 +70,7 @@ def shot(window: int, *, token: str, station: str = STATION, full: bool = False,
         with opener(_req(station, f"/shot?{q}", token), timeout=timeout) as r:
             body = r.read()
             size = (r.headers.get("X-Frame-Size") or "0x0").lower().split("x")
-    except (urllib.error.HTTPError, OSError, ValueError):
+    except (urllib.error.HTTPError, http.client.HTTPException, OSError, ValueError):
         return None
     try:
         w, h = int(size[0]), int(size[1])
@@ -117,8 +118,9 @@ CLICK_SETTLE_S = 1.5
 
 def _read_shot(window: int, read: Callable, **kw) -> Optional[list[dict]]:
     """The text lines of a full shot of `window` (claude_human.ocr.lines_of by default), or None. The
-    picture stays in memory: it can show what a person typed into the window, so it is never written to
-    a file, and it is gone when this returns."""
+    picture can show what a person typed into the window, so this process keeps it in memory, never
+    writes it to a file, and lets go of it when this returns. That says nothing about the station, which
+    may capture through a temporary file of its own."""
     got = shot(window, full=True, **kw)
     if not got:
         return None
@@ -153,8 +155,11 @@ def find_words(window: int, words: str, *, token: str, within: tuple[float, floa
     The answer is {"found", "lines"}: the number of matching lines, and the number of text lines inside
     the box. `click_words` clicks only when "found" is 1. "found" is None when there was no picture or it
     could not be read, which is not the same as 0, where the box was read and no line in it matches.
+    "lines" 0 means the picture held no readable text inside the box (a blank or half-drawn window reads
+    that way too), so it is not proof that the button is absent.
     The answer holds numbers only, never text from the picture, because a picture can show what a person
-    typed. No input is sent and nothing is written to disk."""
+    typed. No input is sent, and this process writes nothing to disk (the station may capture through a
+    temporary file of its own)."""
     got = _read_and_match(window, words, within, read, token=token, station=station, timeout=timeout, opener=opener)
     if got is None:
         return {"found": None, "lines": 0}
