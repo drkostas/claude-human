@@ -9,7 +9,9 @@
 // time of the capture (a menu that closed) is left out.
 //
 // The output format follows the --out extension (.jpg or .jpeg gives JPEG at quality 0.7, anything
-// else gives PNG). --max-width scales the image down to that width, keeping the aspect ratio.
+// else gives PNG). --max-width scales the image down to that width, keeping the aspect ratio. Without it,
+// or with --max-width 0, the picture has the screen's real pixels (on a Retina screen, more than the
+// window's or display's size in points).
 // On success it prints "OK <width>x<height>" and exits 0. On failure it prints the reason to stderr
 // and exits 1. It gives up after 15 seconds.
 //
@@ -74,12 +76,12 @@ struct SckShot {
                 let content = try await SCShareableContent.current
                 let cfg = SCStreamConfiguration()
                 let filter: SCContentFilter
+                let size: CGSize  // in points, as window and display sizes are given
                 if let wid = windowID {
                     guard let win = content.windows.first(where: { $0.windowID == wid }) else {
                         die("window \(wid) not found")
                     }
-                    cfg.width  = max(1, Int(win.frame.width))
-                    cfg.height = max(1, Int(win.frame.height))
+                    size = win.frame.size
                     let extra = content.windows.filter { withIDs.contains($0.windowID) && $0.windowID != wid }
                     if !extra.isEmpty {
                         // the display, holding only this window and its helpers' windows, cropped
@@ -102,8 +104,18 @@ struct SckShot {
                     }
                 } else {
                     guard let disp = content.displays.first else { die("no display") }
-                    cfg.width = disp.width; cfg.height = disp.height
+                    size = CGSize(width: disp.width, height: disp.height)
                     filter = SCContentFilter(display: disp, excludingWindows: [])
+                }
+                if maxWidth <= 0 {
+                    // real pixels: points times the filter's scale (2 on a Retina screen)
+                    let scale = Double(filter.pointPixelScale)
+                    cfg.width  = max(1, Int((Double(size.width) * scale).rounded()))
+                    cfg.height = max(1, Int((Double(size.height) * scale).rounded()))
+                    cfg.captureResolution = .best
+                } else {
+                    cfg.width  = max(1, Int(size.width))
+                    cfg.height = max(1, Int(size.height))
                 }
                 let raw = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: cfg)
                 let image = scaled(raw, toWidth: maxWidth)

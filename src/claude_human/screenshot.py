@@ -678,8 +678,9 @@ def _grab_legacy(wid: int | None):
 
 
 def _downscale(img, max_w: int):
-    """The image no wider than ``max_w``, keeping its aspect ratio. A ``max_w`` of 0 or less keeps
-    the image's own size, as sckshot's ``--max-width 0`` does, so both capture paths read it alike."""
+    """The image no wider than ``max_w``, keeping its aspect ratio. A ``max_w`` of 0 or less
+    returns it unchanged. The images that come here are from ``_grab_legacy``, which captures one pixel
+    for each point, so no ``max_w`` gives a Retina screen's real pixels on this path."""
     q = _quartz()
     w, h = q.CGImageGetWidth(img), q.CGImageGetHeight(img)
     if max_w <= 0 or w <= max_w:
@@ -752,6 +753,11 @@ def capture(wid: int | None = None, *, max_width: int = DEFAULT_MAX_WIDTH,
 
     This does not check the lock state. Use ``frame`` for that.
 
+    ``max_width`` 0 means no limit, and the size then depends on which path made the picture. sckshot
+    gives the screen's real pixels (on a Retina screen 2 for each point). The fallback, used when
+    sckshot gives no picture, gives 1 pixel for each point. The result does not say which path ran, so
+    express a position as a fraction of the returned width and height, never as a pixel count.
+
     ⛔ A MENU OF THE WINDOW'S OWN EXTENSION IS IN THE PICTURE. sckshot captures the one
     window, and the menu a System Settings pane opens is a window of the pane's extension process
     (``kin_pids``), so the viewer saw no menu after tapping a pop-up button and could not pick from
@@ -788,6 +794,10 @@ def frame(wid: int | None = None, **kw: Any) -> tuple[bytes, int, int] | None:
 def save(out: str | os.PathLike, wid: int | None = None, *, max_width: int = 0,
          sckshot: str | os.PathLike | None = None, env: Mapping[str, str] | None = None) -> tuple[int, int]:
     """Write one capture to ``out`` with sckshot (PNG, or JPEG for .jpg/.jpeg). Returns its size.
+
+    ``max_width`` is 0 by default, which writes the screen's real pixels (on a Retina screen 2 for each
+    point). Express a position as a fraction of the returned size. Only sckshot is used here: there is no
+    fallback to a picture in points, and a failed capture raises.
 
     Raises FileNotFoundError when sckshot is not built and RuntimeError when the capture fails."""
     binary = paths.sckshot_path(sckshot)
