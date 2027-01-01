@@ -1,0 +1,1 @@
+A capture without a width limit (`--max-width 0`, the default) now comes in the screen's real pixels. On a Retina screen that makes the picture twice the window's size in points, so `claude-human screenshot` without `--max-width` now gives the larger picture, and positions in it are fractions of its size.

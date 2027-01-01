@@ -83,8 +83,9 @@ FULL_QUALITY = 0.92
 
 
 def full_frame(screen: Any, wid: Optional[int]) -> Any:
-    """A shot of `wid` at the window's own size and a high JPEG quality, for a program that reads
-    text from it; a screen whose ``frame`` takes no size or quality gives its ordinary shot."""
+    """A shot of `wid` at the screen's real pixels and a high JPEG quality, for a program that reads
+    text from it; a screen whose ``frame`` takes no size or quality gives its ordinary shot. On a Retina
+    screen those pixels are twice the window's size in points, so take positions as fractions of the picture."""
     try:
         return screen.frame(wid, max_width=0, quality=FULL_QUALITY)
     except TypeError:

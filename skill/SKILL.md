@@ -106,6 +106,9 @@ wid = screenshot.resolve("Safari", None)       # look the id up again on every r
 shot = screenshot.frame(wid, max_width=1100)   # (jpeg, width, height), or None
 ```
 
+Without `--max-width` the picture keeps the real pixels, which on a Retina screen are twice the window's size
+in points, so take positions in it as fractions of its size.
+
 - Store an application name, never a window id. A `CGWindowID` changes whenever the app restarts, and a stored id can later reach a different window.
 - Use `frame` rather than `capture` in anything that runs unattended. While the session is locked macOS refuses the capture, and the old capture call blocks about 30 seconds and returns black. `frame` returns None at once instead.
 - A SecurityAgent password panel sets the same lock bit as the lock screen, while the desktop behind it is live. `auth_prompt()` finds the panel by owner and size (larger than its tiny helper windows, smaller than 70 percent of the display), and `frame` still captures while one is up. The panel is its own window, so a viewer that shows only the task's window never shows it. Poll `auth_prompt()` separately.

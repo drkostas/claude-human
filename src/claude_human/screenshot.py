@@ -752,6 +752,9 @@ def capture(wid: int | None = None, *, max_width: int = DEFAULT_MAX_WIDTH,
 
     This does not check the lock state. Use ``frame`` for that.
 
+    With ``max_width`` 0 the picture has the screen's real pixels, which on a Retina screen are twice the
+    window's size in points, so take positions as fractions of the picture's size.
+
     ⛔ A MENU OF THE WINDOW'S OWN EXTENSION IS IN THE PICTURE. sckshot captures the one
     window, and the menu a System Settings pane opens is a window of the pane's extension process
     (``kin_pids``), so the viewer saw no menu after tapping a pop-up button and could not pick from
@@ -788,6 +791,9 @@ def frame(wid: int | None = None, **kw: Any) -> tuple[bytes, int, int] | None:
 def save(out: str | os.PathLike, wid: int | None = None, *, max_width: int = 0,
          sckshot: str | os.PathLike | None = None, env: Mapping[str, str] | None = None) -> tuple[int, int]:
     """Write one capture to ``out`` with sckshot (PNG, or JPEG for .jpg/.jpeg). Returns its size.
+
+    With ``max_width`` 0 (the default here) the picture keeps the real pixels, twice the window's size in
+    points on a Retina screen, so take positions as fractions of its size.
 
     Raises FileNotFoundError when sckshot is not built and RuntimeError when the capture fails."""
     binary = paths.sckshot_path(sckshot)

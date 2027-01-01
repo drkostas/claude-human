@@ -61,6 +61,9 @@ wid = screenshot.resolve("Safari", None)               # look the window up agai
 jpeg, width, height = screenshot.frame(wid, max_width=1100, quality=0.55)
 ```
 
+Without `--max-width` the picture keeps the real pixels, which on a Retina screen are twice the window's size
+in points, so take positions in it as fractions of its size.
+
 A few things I learned while building this.
 
 - On recent macOS the older capture call (CGWindowListCreateImage) still works but is throttled to about one frame every 30 seconds. ScreenCaptureKit is not throttled, but its async completion never fires through PyObjC, so `sckshot` is a small Swift tool that the Python side runs. The old call is kept as a fallback.

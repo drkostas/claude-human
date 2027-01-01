@@ -133,13 +133,13 @@ OUTSIDE = {"text": "Save and Continue", "x": 0.10, "y": 0.10, "w": 0.20, "h": 0.
 FRAME = (0.5, 0.5, 1.0, 1.0)
 
 
-def station_stub():
+def station_stub(size="800x600"):
     """An opener that answers /shot with a picture and /input with ok, and keeps the inputs."""
     inputs = []
 
     def opener(req, timeout=None):
         if "/shot" in req.full_url:
-            return Resp(b"\xff\xd8jpeg", {"X-Frame-Size": "800x600"})
+            return Resp(b"\xff\xd8jpeg", {"X-Frame-Size": size})
         inputs.append(json.loads(req.data))
         return Resp(b'{"ok": true}')
     return inputs, opener
@@ -163,6 +163,19 @@ def test_click_words_clicks_the_one_line_inside_the_box_and_sees_the_change():
     assert got["ok"] and got["changed"] and got["found"] == 1
     assert inputs == [{"type": "click", "window": 5, "x": 0.7, "y": 0.72}], "the middle of the line in the box"
     assert got["at"] == [0.7, 0.72]
+
+
+def test_click_words_clicks_the_same_place_at_any_frame_size():
+    """The box and the click are fractions of the window, so a bigger picture gives the same press."""
+    after = {"text": "Thank you", "x": 0.6, "y": 0.7, "w": 0.2, "h": 0.04}
+    presses = {}
+    for size in ("800x600", "1600x1200"):
+        inputs, opener = station_stub(size)
+        client.click_words(5, "save and continue", token="t", within=FRAME, opener=opener, sleep=lambda s: None,
+                           read=reads([OUTSIDE, BUTTON], [OUTSIDE, after]))
+        presses[size] = inputs
+    assert presses["800x600"] == presses["1600x1200"]
+    assert [(p["x"], p["y"]) for p in presses["1600x1200"]] == [(0.7, 0.72)]
 
 
 def test_click_words_clicks_nothing_when_no_line_or_two_lines_match_in_the_box():

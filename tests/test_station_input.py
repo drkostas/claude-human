@@ -132,6 +132,19 @@ def test_points_are_normalised_inside_the_window_or_the_display():
     assert posted[0]["pt"] == (250.0, 250.0)
 
 
+def test_to_screen_maps_a_window_point_from_its_rect_and_refuses_a_gone_window():
+    rect = SimpleNamespace(origin=SimpleNamespace(x=100, y=50), size=SimpleNamespace(width=200, height=100))
+
+    class Fixed(Screen):
+        def window_rect(self, wid):
+            return rect if wid == 7 else None
+    s = QuartzInput(Fixed(), post=[].append, quartz=FakeQuartz(), sleep=lambda s: None)
+    x = rect.origin.x + 0.7 * rect.size.width
+    y = rect.origin.y + 0.72 * rect.size.height
+    assert s.to_screen(7, 0.7, 0.72) == (round(x, 3), round(y, 3))
+    assert s.to_screen(8, 0.7, 0.72) is None
+
+
 def test_double_click_carries_the_click_count():
     s, posted = sink()
     s.do_input({"type": "dblclick", "app": "Notes", "x": 0, "y": 0})
