@@ -1,0 +1,1 @@
+`station.client.find_words(window, words, within=(left, top, right, bottom))` counts the lines that `click_words` would match, without clicking, so a caller can check that a control is there before it asks a person to approve the click. It answers only with numbers, and `found` is None when the window could not be read.
