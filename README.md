@@ -328,10 +328,12 @@ claude-human android browser --serial 192.0.2.10:5555 --package com.android.chro
 
 `adb shell input` has one finger, so it cannot pinch. `android pinch` writes two fingers as the touch
 screen's own multi-touch events (`/dev/input/event*`, which the adb shell user may usually write), so the
-gesture goes through Android's touch handling into the app as real fingers do. It waits for the same
-checks as `android tap`, refuses on a locked phone or a turned screen, and always lifts both fingers at
-the end, also when it is stopped half way. `--span` is the fingers' distance at the wide end in pixels,
-and `--slow` takes four times as long.
+gesture goes through Android's touch handling into the app as real fingers do. On an emulator
+(`--serial emulator-5554`), where the shell may not write there, it sends the same events through the
+emulator's own console (`adb emu event send`). It waits for the same checks as `android tap`, refuses on a
+locked phone or a turned screen, and always lifts both fingers at the end, also when it is stopped half
+way (on an emulator by an error or Ctrl-C, not by a kill). `--span` is the fingers' distance at the wide
+end in pixels, and `--slow` takes four times as long.
 
 `android browser` opens an address in a Chromium browser on the phone (`am start`), and runs a script in
 the tab that shows an address through the browser's debugging socket, forwarded over adb, then prints

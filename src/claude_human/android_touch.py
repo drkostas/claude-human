@@ -15,6 +15,11 @@ The fingers go down in the two highest slots with tracking ids no real touch use
 frame about every 16 ms, and always lift at the end: the last frame lifts both, the script on the
 phone writes it again if it is stopped half way, and so does this module when adb fails.
 
+On an Android emulator the shell may not write to the touch panel, so the same events go through the
+emulator's own console instead (`adb emu event send`), one call for each frame. The same checks come
+first, and the frame that lifts both fingers is sent also after a failure or Ctrl-C, but not when this
+process is killed.
+
     claude-human android pinch --serial HOST:PORT --package com.example.app X Y --in|--out [--slow]
 """
 from __future__ import annotations
@@ -34,6 +39,19 @@ SYN_REPORT = 0
 BTN_TOUCH, BTN_TOOL_FINGER = 0x14A, 0x145
 ABS_MT_SLOT, ABS_MT_TOUCH_MAJOR = 0x2F, 0x30
 ABS_MT_POSITION_X, ABS_MT_POSITION_Y, ABS_MT_TRACKING_ID = 0x35, 0x36, 0x39
+ABS_MT_PRESSURE = 0x3A
+#: the names the emulator's console knows these events by (its `event types` and `event codes`)
+CONSOLE_NAMES = {
+    (EV_ABS, ABS_MT_SLOT): "EV_ABS:ABS_MT_SLOT",
+    (EV_ABS, ABS_MT_TOUCH_MAJOR): "EV_ABS:ABS_MT_TOUCH_MAJOR",
+    (EV_ABS, ABS_MT_POSITION_X): "EV_ABS:ABS_MT_POSITION_X",
+    (EV_ABS, ABS_MT_POSITION_Y): "EV_ABS:ABS_MT_POSITION_Y",
+    (EV_ABS, ABS_MT_TRACKING_ID): "EV_ABS:ABS_MT_TRACKING_ID",
+    (EV_ABS, ABS_MT_PRESSURE): "EV_ABS:ABS_MT_PRESSURE",
+    (EV_KEY, BTN_TOUCH): "EV_KEY:BTN_TOUCH",
+    (EV_KEY, BTN_TOOL_FINGER): "EV_KEY:BTN_TOOL_FINGER",
+    (EV_SYN, SYN_REPORT): "EV_SYN:0",   # the console has no name for SYN_REPORT
+}
 #: tracking ids for the two fingers: a real touch numbers its own from 0 upward
 TRACKING_IDS = (61000, 61001)
 #: how wide a finger reads, in the device's own touch-size units
@@ -46,6 +64,9 @@ GAP = 0.016
 GETEVENT = "getevent -pl"
 WM_SIZE = "wm size"
 ABI = "getprop ro.product.cpu.abi"
+EMULATOR = "getprop ro.boot.qemu"
+#: the touch panel of an emulator's first display; it has one for each display it could have
+EMULATOR_PANEL = "virtio_input_multi_touch_1"
 ROTATION = "dumpsys window | grep -m1 -oE 'mRotation=[0-9A-Z_]+'"
 REMOTE = "/data/local/tmp/claude-human-pinch"
 
@@ -57,14 +78,32 @@ class Panel(NamedTuple):
     max_y: int
     max_slot: int
     has_major: bool
+    #: the top of the pressure range, on an emulator's panel that lists one; 0 sends no pressure
+    max_pressure: int = 0
 
 
-def touchscreen(getevent_pl: str) -> Panel | None:
+def is_emulator(serial: str, run: android.Runner) -> bool:
+    """Whether `serial` is an Android emulator whose console `adb emu` reaches.
+
+    `adb emu` accepts only a serial of the form `emulator-PORT`, so an emulator attached as HOST:PORT
+    is none here, and a phone is never asked. The property is the one Android itself reads for
+    `Build.IS_EMULATOR`."""
+    return (re.fullmatch(r"emulator-\d+", serial) is not None
+            and (android._read(serial, run, EMULATOR) or "").strip() == "1")
+
+
+def touchscreen(getevent_pl: str, *, emulator: bool = False) -> Panel | None:
     """Pure. The device `getevent -pl` lists with multi-touch positions and INPUT_PROP_DIRECT (a
-    screen, not a touchpad), or None."""
+    screen, not a touchpad), or None. An emulator's panel does not list INPUT_PROP_DIRECT, so with
+    `emulator` it is the one named EMULATOR_PANEL instead."""
     for block in re.split(r"(?m)^add device \d+: ", getevent_pl or "")[1:]:
         path = block.split()[0] if block.split() else ""
-        if "ABS_MT_POSITION_X" not in block or "INPUT_PROP_DIRECT" not in block:
+        if emulator:
+            # the whole name in its quotes: other displays' panels begin with the same words
+            chosen = re.search(rf'(?m)^\s*name:\s*"{re.escape(EMULATOR_PANEL)}"\s*$', block) is not None
+        else:
+            chosen = "INPUT_PROP_DIRECT" in block
+        if "ABS_MT_POSITION_X" not in block or not chosen:
             continue
 
         def top(code: str) -> int | None:
@@ -72,7 +111,8 @@ def touchscreen(getevent_pl: str) -> Panel | None:
             return int(m.group(1)) if m else None
         x, y, slot = top("ABS_MT_POSITION_X"), top("ABS_MT_POSITION_Y"), top("ABS_MT_SLOT")
         if x and y and slot:
-            return Panel(path, x, y, slot, "ABS_MT_TOUCH_MAJOR" in block)
+            return Panel(path, x, y, slot, "ABS_MT_TOUCH_MAJOR" in block,
+                         (top("ABS_MT_PRESSURE") or 0) if emulator else 0)
     return None
 
 
@@ -131,6 +171,9 @@ def pinch_frames(x: int, y: int, direction: str, *, panel: Panel, screen: tuple[
                 out += ev(EV_ABS, ABS_MT_TRACKING_ID, tid)
                 if panel.has_major:
                     out += ev(EV_ABS, ABS_MT_TOUCH_MAJOR, FINGER_SIZE)
+                if panel.max_pressure > 0:
+                    # Android reads a contact with pressure 0 as hovering
+                    out += ev(EV_ABS, ABS_MT_PRESSURE, max(1, panel.max_pressure // 2))
             out += ev(EV_ABS, ABS_MT_POSITION_X, dx) + ev(EV_ABS, ABS_MT_POSITION_Y, dy)
         if i == 0:
             out += ev(EV_KEY, BTN_TOUCH, 1) + ev(EV_KEY, BTN_TOOL_FINGER, 1)
@@ -155,6 +198,47 @@ def play_script(device: str, gap: float) -> str:
             f"for f in f*.ev; do cat \"$f\" > {device} || exit 1; sleep {gap}; done\n")
 
 
+def console_events(frame: bytes) -> list[str]:
+    """Pure. One frame (in the `wide` layout) as the words of the emulator console's `event send`."""
+    return [f"{CONSOLE_NAMES[kind, code]}:{value}"
+            for _s, _us, kind, code, value in struct.iter_unpack("<qqHHi", frame)]
+
+
+def play_on_emulator(serial: str, frames: list[bytes], run: android.Runner, sleep) -> str | None:
+    """Send the frames through the emulator's console. None when it took every one, else the reason.
+
+    It stops at the first frame that fails. The last frame, which lifts both fingers, is also
+    sent after a failure or Ctrl-C, but not when this process is killed."""
+    def send(frame: bytes) -> str | None:
+        code, said = run(["-s", serial, "emu", "event", "send", *console_events(frame)])
+        # adb can exit 0 when the console refused the events and said so in a line with KO
+        if code != 0 or any(line.startswith("KO") for line in said.splitlines()):
+            return said.strip()[:200] or f"adb exited {code}"
+        return None
+
+    failed = None
+    try:
+        for frame in frames[:-1]:
+            if (failed := send(frame)) is not None:
+                break
+            sleep(GAP)
+    finally:
+        try:
+            not_lifted = send(frames[-1])
+        except KeyboardInterrupt:
+            send(frames[-1])   # Ctrl-C can stop the very call that lifts the fingers
+            raise
+    if failed is not None and not_lifted is not None:
+        return (f"the gesture did not finish: {failed}; the event that lifts the fingers failed too, "
+                f"so they may still be down: {not_lifted}")
+    if not_lifted is not None:
+        return ("the emulator did not take the event that lifts the fingers, so they may still be down: "
+                f"{not_lifted}")
+    if failed is not None:
+        return f"the gesture did not finish, and both fingers were lifted: {failed}"
+    return None
+
+
 def checked_pinch(serial: str, package: str, x: int, y: int, direction: str, *, span: int = 600,
                   steps: int = 12, slow: bool = False, idle: float = 3.0, still: bool = True,
                   wait: float = 10.0, settle: float = 1.0, adb: str = android.ADB,
@@ -173,7 +257,8 @@ def checked_pinch(serial: str, package: str, x: int, y: int, direction: str, *, 
     if android.locked(serial, run):
         report["why"] = "the phone is locked"
         return report
-    panel = touchscreen(android._read(serial, run, GETEVENT) or "")
+    emulator = is_emulator(serial, run)
+    panel = touchscreen(android._read(serial, run, GETEVENT) or "", emulator=emulator)
     if panel is None:
         report["why"] = "no touch screen device could be read (getevent -pl)"
         return report
@@ -195,39 +280,45 @@ def checked_pinch(serial: str, package: str, x: int, y: int, direction: str, *, 
             report["why"] = why
             return report
         sleep(0.5)
-    wide = "64" in (android._read(serial, run, ABI) or "64")
+    wide = emulator or "64" in (android._read(serial, run, ABI) or "64")
     frames = pinch_frames(x, y, direction, panel=panel, screen=screen, span=span,
                           steps=steps * (4 if slow else 1), wide=wide)
     report.update(device=panel.path, frames=len(frames))
-    # a phone whose security policy (SELinux) refuses the shell a write to the touch screen says so,
-    # though the file's mode allows the `input` group: try the lift frame alone, which touches nothing
-    code, said = run(["-s", serial, "shell", f"printf '' > {panel.path} && echo writable"])
-    if code != 0 or "writable" not in said:
-        report["why"] = (f"the touch screen ({panel.path}) is not writable from the shell here "
-                         f"({said.strip()[:120] or 'refused'}); a browser page can be pinched with "
-                         f"android_browser.pinch instead")
-        return report
-    with tempfile.TemporaryDirectory(prefix="claude-human-pinch-") as tmp:
-        folder = Path(tmp)
-        for i, f in enumerate(frames[:-1]):
-            (folder / f"f{i:03d}.ev").write_bytes(f)
-        (folder / "lift.ev").write_bytes(frames[-1])
-        (folder / "play.sh").write_text(play_script(panel.path, GAP))
-        run(["-s", serial, "shell", f"rm -rf {REMOTE} && mkdir -p {REMOTE}"])
-        code, said = run(["-s", serial, "push", f"{folder}/.", REMOTE])
-        if code != 0:
-            report["why"] = f"adb could not copy the gesture to the phone: {said.strip()[:200]}"
+    if not emulator:
+        # a phone whose security policy (SELinux) refuses the shell a write to the touch screen says so,
+        # though the file's mode allows the `input` group: try the lift frame alone, which touches nothing
+        code, said = run(["-s", serial, "shell", f"printf '' > {panel.path} && echo writable"])
+        if code != 0 or "writable" not in said:
+            report["why"] = (f"the touch screen ({panel.path}) is not writable from the shell here "
+                             f"({said.strip()[:120] or 'refused'}); a browser page can be pinched with "
+                             f"android_browser.pinch instead")
             return report
+        with tempfile.TemporaryDirectory(prefix="claude-human-pinch-") as tmp:
+            folder = Path(tmp)
+            for i, f in enumerate(frames[:-1]):
+                (folder / f"f{i:03d}.ev").write_bytes(f)
+            (folder / "lift.ev").write_bytes(frames[-1])
+            (folder / "play.sh").write_text(play_script(panel.path, GAP))
+            run(["-s", serial, "shell", f"rm -rf {REMOTE} && mkdir -p {REMOTE}"])
+            code, said = run(["-s", serial, "push", f"{folder}/.", REMOTE])
+            if code != 0:
+                report["why"] = f"adb could not copy the gesture to the phone: {said.strip()[:200]}"
+                return report
     # the last check right before the fingers go down: focus, banners and calls
     if (why := android.why_not(serial, package, y, run, idle=0, still=False, sleep=sleep)) is not None:
         report["why"] = why
         return report
     report["focus_before"] = android.focus(serial, run)
-    code, said = run(["-s", serial, "shell", f"sh {REMOTE}/play.sh"])
-    if code != 0:
-        run(["-s", serial, "shell", f"cat {REMOTE}/lift.ev > {panel.path}"])
-        report["why"] = f"the gesture did not finish, and both fingers were lifted: {said.strip()[:200]}"
-        return report
+    if emulator:
+        if (why := play_on_emulator(serial, frames, run, sleep)) is not None:
+            report["why"] = why
+            return report
+    else:
+        code, said = run(["-s", serial, "shell", f"sh {REMOTE}/play.sh"])
+        if code != 0:
+            run(["-s", serial, "shell", f"cat {REMOTE}/lift.ev > {panel.path}"])
+            report["why"] = f"the gesture did not finish, and both fingers were lifted: {said.strip()[:200]}"
+            return report
     report.update(outcome="success", why=f"pinched {direction} around ({int(x)}, {int(y)}) in {package}")
     sleep(settle)
     report["focus_after"] = android.focus(serial, run)

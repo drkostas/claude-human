@@ -1,0 +1,1 @@
+`claude-human android pinch` works on an Android emulator. It finds the emulator's touch panel and sends the two fingers through the emulator's own console (`adb emu event send`), because the shell may not write to the panel there. A phone is pinched as before.
