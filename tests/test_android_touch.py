@@ -133,9 +133,9 @@ class PhoneFake(Fake):
         return [c for c in self.calls if c[2:3] == ["shell"] and c[3].startswith(start)]
 
 
-def pinch(f, **kw):
+def pinch(f, serial="dev", **kw):
     kw.setdefault("sleep", lambda s: None)
-    return touch.checked_pinch("dev", PKG, 540, 1200, "in", run=f, **kw)
+    return touch.checked_pinch(serial, PKG, 540, 1200, "in", run=f, **kw)
 
 
 def test_a_pinch_waits_for_the_tap_checks_and_plays_the_frames():
@@ -177,3 +177,172 @@ def test_a_touch_screen_the_shell_may_not_write_is_refused_before_anything_moves
     report = pinch(f)
     assert report["outcome"] == "refused" and "not writable" in report["why"] and "android_browser.pinch" in report["why"]
     assert not f.pushed and not f.shell("sh ")
+
+
+#: `getevent -pl` of an invented emulator: one panel for each possible display, none of them marked
+#: INPUT_PROP_DIRECT, and the first display's own panel is not the first one listed
+EMULATOR_GETEVENT = """add device 1: /dev/input/event12
+  name:     "virtio_input_multi_touch_10"
+  events:
+    ABS (0003): ABS_MT_SLOT           : value 0, min 0, max 9, fuzz 0, flat 0, resolution 0
+                ABS_MT_TOUCH_MAJOR    : value 0, min 0, max 999, fuzz 0, flat 0, resolution 0
+                ABS_MT_POSITION_X     : value 0, min 0, max 999, fuzz 0, flat 0, resolution 0
+                ABS_MT_POSITION_Y     : value 0, min 0, max 999, fuzz 0, flat 0, resolution 0
+                ABS_MT_TRACKING_ID    : value 0, min 0, max 65535, fuzz 0, flat 0, resolution 0
+                ABS_MT_PRESSURE       : value 0, min 0, max 999, fuzz 0, flat 0, resolution 0
+  input props:
+    <none>
+add device 2: /dev/input/event3
+  name:     "virtio_input_multi_touch_1"
+  events:
+    KEY (0001): BTN_TOOL_FINGER       BTN_TOUCH
+    ABS (0003): ABS_MT_SLOT           : value 0, min 0, max 9, fuzz 0, flat 0, resolution 0
+                ABS_MT_TOUCH_MAJOR    : value 0, min 0, max 2147483647, fuzz 0, flat 0, resolution 0
+                ABS_MT_POSITION_X     : value 0, min 0, max 32767, fuzz 0, flat 0, resolution 0
+                ABS_MT_POSITION_Y     : value 0, min 0, max 32767, fuzz 0, flat 0, resolution 0
+                ABS_MT_TRACKING_ID    : value 0, min 0, max 65535, fuzz 0, flat 0, resolution 0
+                ABS_MT_PRESSURE       : value 0, min 0, max 1024, fuzz 0, flat 0, resolution 0
+  input props:
+    <none>
+"""
+
+
+class EmulatorFake(PhoneFake):
+    """adb for a pinch on an emulator: the shell may not write to the panel, and the console takes the
+    events. `ko` names the console calls (from 1) it refuses, `interrupt` the one Ctrl-C arrives in."""
+
+    def __init__(self, focuses, *, qemu="1\n", ko=(), interrupt=None, emu_code=0, **kw):
+        super().__init__(focuses, writable=False, **kw)
+        self.ko, self.interrupt, self.emu_code = ko, interrupt, emu_code
+        self.answers.update({"getevent -pl": lambda: EMULATOR_GETEVENT, "getprop ro.boot.qemu": lambda: qemu})
+
+    def __call__(self, argv):
+        if argv[2:5] == ["emu", "event", "send"]:
+            self.calls.append(list(argv))
+            n = len(self.emu())
+            if n == self.interrupt:
+                raise KeyboardInterrupt
+            said = f"KO: invalid event {n}\n" if n in self.ko else "OK\n"
+            return self.emu_code, "" if self.emu_code else said
+        return super().__call__(argv)
+
+    def emu(self):
+        """The events of each console call."""
+        return [c[5:] for c in self.calls if c[2:5] == ["emu", "event", "send"]]
+
+
+EMULATOR = "emulator-5554"
+
+
+def is_lift(words: list[str]) -> bool:
+    return words.count("EV_ABS:ABS_MT_TRACKING_ID:-1") == 2 and "EV_KEY:BTN_TOUCH:0" in words
+
+
+def test_a_pinch_on_an_emulator_goes_through_its_console():
+    f = EmulatorFake([APP_FOCUS])
+    report = pinch(f, EMULATOR)
+    assert report["outcome"] == "success", report["why"]
+    assert report["device"] == "/dev/input/event3" and report["frames"] == 13
+    sent = f.emu()
+    assert len(sent) == 13 and all(c[:2] == ["-s", EMULATOR] for c in f.calls)
+    first = sent[0]
+    assert [w for w in first if "TRACKING_ID" in w] == ["EV_ABS:ABS_MT_TRACKING_ID:61000", "EV_ABS:ABS_MT_TRACKING_ID:61001"]
+    # Android reads a contact without pressure as hovering
+    assert [w for w in first if "PRESSURE" in w] == ["EV_ABS:ABS_MT_PRESSURE:512"] * 2
+    # pixels 240 and 840 of 1080, on a panel of 32768
+    assert [w for w in first if "POSITION_X" in w] == ["EV_ABS:ABS_MT_POSITION_X:7282", "EV_ABS:ABS_MT_POSITION_X:25486"]
+    assert "EV_KEY:BTN_TOUCH:1" in first and "EV_KEY:BTN_TOOL_FINGER:1" in first
+    assert all(words[-1] == "EV_SYN:0:0" for words in sent)
+    assert is_lift(sent[-1]) and not any(is_lift(words) for words in sent[:-1])
+    assert not f.pushed and not any(c[2] == "push" for c in f.calls)
+    assert not f.shell("printf") and not f.shell("sh ") and not f.shell("rm ")
+
+
+def test_an_event_the_emulator_refuses_ends_the_gesture_and_lifts_both_fingers():
+    f = EmulatorFake([APP_FOCUS], ko=(3,))
+    report = pinch(f, EMULATOR)
+    assert report["outcome"] == "refused" and "were lifted" in report["why"] and "invalid event" in report["why"]
+    assert len(f.emu()) == 4 and is_lift(f.emu()[-1])
+
+
+def test_a_lift_the_emulator_refuses_is_not_called_a_lift():
+    # also when only the lift was refused (the 13th call), the gesture is no success
+    for ko, calls in (((3, 4), 4), ((13,), 13)):
+        f = EmulatorFake([APP_FOCUS], ko=ko)
+        report = pinch(f, EMULATOR)
+        assert report["outcome"] == "refused" and len(f.emu()) == calls and is_lift(f.emu()[-1])
+        assert "were lifted" not in report["why"] and "may still be down" in report["why"], report["why"]
+        assert all(f"invalid event {n}" in report["why"] for n in ko), report["why"]
+
+
+def test_an_adb_that_fails_without_a_word_from_the_console_is_a_refusal():
+    f = EmulatorFake([APP_FOCUS], emu_code=1)
+    report = pinch(f, EMULATOR)
+    assert report["outcome"] == "refused" and "may still be down" in report["why"] and len(f.emu()) == 2
+    assert "adb exited 1" in report["why"]
+
+
+def test_a_pinch_on_an_emulator_that_is_interrupted_lifts_both_fingers():
+    f = EmulatorFake([APP_FOCUS], interrupt=3)
+    try:
+        pinch(f, EMULATOR)
+    except KeyboardInterrupt:
+        pass
+    else:
+        raise AssertionError("the interrupt was swallowed")
+    assert len(f.emu()) == 4 and is_lift(f.emu()[-1])
+
+
+def test_an_interrupt_in_the_lift_itself_sends_the_lift_again():
+    f = EmulatorFake([APP_FOCUS], interrupt=13)
+    try:
+        pinch(f, EMULATOR)
+    except KeyboardInterrupt:
+        pass
+    else:
+        raise AssertionError("the interrupt was swallowed")
+    assert len(f.emu()) == 14 and is_lift(f.emu()[-1])
+
+
+def test_an_emulator_gets_the_same_checks_as_a_phone():
+    quiet, rings = "    mCallState=0\n", "    mCallState=1\n"
+    for f, why in ((EmulatorFake([APP_FOCUS], telephony=rings), "call"),
+                   # the call comes after the first check, right before the fingers go down
+                   (EmulatorFake([APP_FOCUS], telephony=(quiet, rings)), "call"),
+                   (EmulatorFake([APP_FOCUS], locked=True), "locked"),
+                   (EmulatorFake([APP_FOCUS], rotation="mRotation=1"), "turned")):
+        clock = iter(range(0, 1000, 5))
+        report = pinch(f, EMULATOR, clock=lambda: next(clock))
+        assert report["outcome"] == "refused" and why in report["why"], report["why"]
+        assert not f.emu()
+
+
+def test_only_an_emulator_is_pinched_through_the_console():
+    # a serial that is not adb's own form for an emulator is never asked whether it is one
+    for serial in ("dev", "192.0.2.10:5555", "emulator-5554x", "my-emulator-5554"):
+        f = EmulatorFake([APP_FOCUS])
+        report = pinch(f, serial)
+        assert report["outcome"] == "refused" and "no touch screen" in report["why"]
+        assert not f.emu() and not any("qemu" in word for c in f.calls for word in c)
+    for qemu in ("", "0\n", "10\n"):
+        f = EmulatorFake([APP_FOCUS], qemu=qemu)
+        report = pinch(f, EMULATOR)
+        assert report["outcome"] == "refused" and "no touch screen" in report["why"] and not f.emu()
+    f = PhoneFake([APP_FOCUS])
+    assert pinch(f)["outcome"] == "success"
+    assert not any(c[2] == "emu" or "qemu" in word for c in f.calls for word in c)
+
+
+def test_the_emulators_panel_is_the_one_of_its_first_display():
+    assert touch.touchscreen(EMULATOR_GETEVENT, emulator=True) == touch.Panel(
+        "/dev/input/event3", 32767, 32767, 9, True, 1024)
+    assert touch.touchscreen(EMULATOR_GETEVENT) is None and touch.touchscreen(GETEVENT, emulator=True) is None
+    others = EMULATOR_GETEVENT.split("add device 2")[0]
+    for name in ("virtio_input_multi_touch_10", "virtio_input_multi_touch_touchpad_0"):
+        assert touch.touchscreen(others.replace("virtio_input_multi_touch_10", name), emulator=True) is None
+    # a panel that lists no pressure gets no pressure event
+    bare = "\n".join(line for line in EMULATOR_GETEVENT.splitlines() if "PRESSURE" not in line)
+    panel = touch.touchscreen(bare, emulator=True)
+    assert panel.max_pressure == 0
+    frame = touch.pinch_frames(540, 1200, "in", panel=panel, screen=SCREEN)[0]
+    assert not any("PRESSURE" in word for word in touch.console_events(frame))
